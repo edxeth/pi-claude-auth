@@ -87,6 +87,19 @@ function mergeClaudeCodeOptions<T extends StreamOptions>(
 }
 
 /**
+ * Opt an OAuth request out of Anthropic message threads. Real Claude Code sends
+ * no `thread` field and no `message-threads-*` beta; pi-ai derives both from
+ * `compat.supportsMessageThreads` (default true on api.anthropic.com), so
+ * clearing it on the request's model removes the field and the beta together.
+ */
+function withoutMessageThreads(model: Model<Api>): Model<Api> {
+	return {
+		...model,
+		compat: { ...model.compat, supportsMessageThreads: false },
+	} as Model<Api>;
+}
+
+/**
  * Options that only the api-shaped `Provider.stream` entry point carries.
  * `SimpleStreamOptions` requests derive thinking from provider-neutral fields
  * (`reasoning`, `thinkingBudgets`) instead, so their presence marks a request
@@ -172,7 +185,7 @@ export function createAnthropicStreamOverlay(
 			if (!options || !isAnthropicOAuthToken(options.apiKey))
 				return delegate(model, context, options);
 			return delegate(
-				model,
+				withoutMessageThreads(model),
 				context,
 				mergeClaudeCodeOptions(options, device),
 			);

@@ -6,7 +6,6 @@ import {
 	createAssistantMessageEventStream,
 	type AssistantMessage,
 	type Message,
-	Type,
 } from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
@@ -17,6 +16,7 @@ import {
 	SettingsManager,
 	type AgentSession,
 } from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import { registerRetryAfterRefusal } from "../src/retry-refusal.ts";
 
 const resources: Array<{ session: AgentSession; dir: string }> = [];

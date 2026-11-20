@@ -39,7 +39,7 @@ The billing header also carries a `cch` checksum that Claude Code computes over 
 
 Real Claude Code also fingerprints the machine in the request body (`metadata.user_id` with a device id, an account uuid, and the session id). If you have ever run Claude Code on this machine, the extension reads that device id and account uuid from `~/.claude.json` and sends the same fingerprint. Without that file there is nothing faithful to send, so `metadata.user_id` is omitted rather than invented.
 
-All of this applies only to your subscription (OAuth) login; plain API-key requests pass through unchanged. The `anthropic-beta` feature flags follow Pi's built-in provider (feature-driven), which is an intentional divergence from Claude Code's own longer list: claiming betas whose wire effects Pi does not implement would risk unparseable responses for a weak fidelity gain.
+All of this applies only to your subscription (OAuth) login; plain API-key requests pass through unchanged. Subscription requests also opt out of Pi's Anthropic message threads, which real Claude Code does not use: Pi adds no `thread` field and no `message-threads` beta to them. A beta header or payload hook that you configure yourself is still sent as you set it, and an OAuth token supplied through `ANTHROPIC_AUTH_TOKEN` instead of `/login` bypasses the extension, threads included. Otherwise the `anthropic-beta` feature flags follow Pi's built-in provider (feature-driven), which is an intentional divergence from Claude Code's own longer list: claiming betas whose wire effects Pi does not implement would risk unparseable responses for a weak fidelity gain.
 
 ### Staying on the current version
 

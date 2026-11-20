@@ -51,7 +51,16 @@ Verified byte-for-byte against real Claude Code 2.1.295 first-party traffic
 
 ## Accepted divergences and risks
 
-- anthropic-beta flags follow pi's built-in feature-driven list, not Claude
+- Message threads are off for OAuth requests (`compat.supportsMessageThreads:
+  false` on the request's model in `src/anthropic-provider.ts`): real Claude
+  Code sends no `thread` field and no `message-threads-*` beta, and the
+  per-request billing block would never let a thread continue anyway. API-key
+  requests keep pi's default. Approved by the owner (Nov 2026). Scope: the
+  same OAuth branch as the rest of the overlay (token in `options.apiKey`);
+  user-configured beta headers and `onPayload` hooks are not stripped, and an
+  `ANTHROPIC_AUTH_TOKEN` bearer bypasses the overlay. Widening either needs
+  the owner's approval (see the impersonation risk below).
+- anthropic-beta flags otherwise follow pi's built-in feature-driven list, not Claude
   Code's longer one: claiming betas whose wire effects pi does not implement
   risks unparseable responses.
 - Impersonating Claude Code on subscription OAuth is against Anthropic's
