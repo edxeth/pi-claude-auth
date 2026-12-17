@@ -1,9 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Provider } from "@earendil-works/pi-ai";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
+import {
+	ModelRegistry,
+	ModelRuntime,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
 import type {
 	ExtensionContext,
 	ProviderConfig,
@@ -39,6 +43,20 @@ function makeSpyPi(): FakePi & {
 		},
 	});
 	return { ...pi, registeredOverlays };
+}
+
+/**
+ * A real model registry that also exposes the legacy `authStorage` surface
+ * and records every write through it, so a write attempt is seen even when
+ * the caller swallows its outcome.
+ */
+class RecordingModelRegistry extends ModelRegistry {
+	readonly authWrites: Array<Array<unknown>> = [];
+	readonly authStorage = {
+		set: (...args: Array<unknown>) => {
+			this.authWrites.push(args);
+		},
+	};
 }
 
 async function startSession(spy: FakePi, ctx: ExtensionContext): Promise<void> {
@@ -109,14 +127,35 @@ describe("extension wiring (Pi owns the OAuth lifecycle)", () => {
 		const spy = makeSpyPi();
 		await loadExtension(spy.api);
 
-		// The fake context has no model registry: any access to it, and so to
-		// the credential storage behind it, throws and fails the test.
+		const authPath = join(dir, "auth.json");
+		const registry = new RecordingModelRegistry(
+			await ModelRuntime.create({
+				authPath,
+				modelsPath: null,
+				modelsStorePath: join(dir, "models-store.json"),
+				allowModelNetwork: false,
+				refreshOnCreate: false,
+			}),
+		);
+		// Recorded, not thrown: a handler that catches its own failure must
+		// still leave a trace the assertions below see.
+		let registryAccesses = 0;
 		const ctx = fakeContext({
 			mode: "tui",
 			sessionManager: SessionManager.inMemory(),
 			ui: fakeUI({}),
+			get modelRegistry() {
+				registryAccesses++;
+				return registry;
+			},
 		});
+		// The runtime creates auth.json; session_start must leave it as is.
+		const authBefore = readFileSync(authPath, "utf8");
 		await startSession(spy, ctx);
+
+		expect(registryAccesses).toBe(0);
+		expect(registry.authWrites).toEqual([]);
+		expect(readFileSync(authPath, "utf8")).toBe(authBefore);
 	});
 
 	it("reports a version fetch failure without opening a blocking custom UI", async () => {
