@@ -1,0 +1,8 @@
+{
+	"$schema": "./node_modules/fallow/schema.json",
+	// Loaded by hand with `pi -e` to reproduce refusal recovery; nothing imports it.
+	"supportEntry": ["test/fixtures/refusal-simulator.ts"],
+	// pi's extension loader supplies this package at runtime (see Traps in AGENTS.md),
+	// so the extension does not ship its own copy.
+	"ignoreDependencies": ["@earendil-works/pi-ai"],
+}
