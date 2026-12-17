@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Type } from "typebox";
 import { injectBillingHeader } from "../src/transforms.ts";
+import { parseShape } from "./helpers/shape.ts";
 
 const LEGACY_IDENTITY =
 	"You are Claude Code, Anthropic's official CLI for Claude.";
@@ -7,7 +9,42 @@ const AGENT_SDK_IDENTITY =
 	"You are a Claude agent, built on Anthropic's Claude Agent SDK.";
 const BILLING_PREFIX = "x-anthropic-billing-header";
 
-function claudePayload(overrides: Record<string, unknown> = {}) {
+const TextBlocks = Type.Array(Type.Object({ text: Type.String() }));
+const SystemOnly = Type.Object({ system: TextBlocks });
+const WithMetadata = Type.Object({
+	metadata: Type.Optional(
+		Type.Object({
+			trace: Type.Optional(Type.String()),
+			user_id: Type.Optional(Type.String()),
+		}),
+	),
+});
+const Relocated = Type.Object({
+	system: TextBlocks,
+	messages: Type.Array(
+		Type.Object({
+			role: Type.String(),
+			content: Type.Array(
+				Type.Object({ type: Type.String(), text: Type.String() }),
+			),
+		}),
+	),
+});
+
+interface WireMessage {
+	role: string;
+	content:
+		| string
+		| Array<{ type: string; text?: string; tool_use_id?: string }>;
+}
+
+interface PayloadOverrides {
+	model?: string;
+	messages?: Array<WireMessage>;
+	metadata?: { trace: string };
+}
+
+function claudePayload(overrides: PayloadOverrides = {}) {
 	return {
 		model: "claude-sonnet-4-5",
 		system: [{ type: "text", text: LEGACY_IDENTITY }],
@@ -16,6 +53,10 @@ function claudePayload(overrides: Record<string, unknown> = {}) {
 		],
 		...overrides,
 	};
+}
+
+function promptIdOf(block: { text: string }): string | undefined {
+	return block.text.match(/cc_prompt_id=([0-9a-f-]{36});/)?.[1];
 }
 
 describe("injectBillingHeader", () => {
@@ -55,9 +96,7 @@ describe("injectBillingHeader", () => {
 		});
 
 		it("is idempotent (does not inject twice)", () => {
-			const once = injectBillingHeader(claudePayload()) as {
-				system: Array<{ text: string }>;
-			};
+			const once = parseShape(SystemOnly, injectBillingHeader(claudePayload()));
 			expect(once).toBeDefined();
 			// Running the already-injected payload through again must be a no-op.
 			expect(injectBillingHeader(once)).toBeUndefined();
@@ -66,9 +105,14 @@ describe("injectBillingHeader", () => {
 
 	describe("injection + system handling", () => {
 		it("prepends the billing header and swaps the legacy identity for the Agent SDK line", () => {
-			const out = injectBillingHeader(claudePayload()) as {
-				system: Array<{ type: string; text: string }>;
-			};
+			const out = parseShape(
+				Type.Object({
+					system: Type.Array(
+						Type.Object({ type: Type.String(), text: Type.String() }),
+					),
+				}),
+				injectBillingHeader(claudePayload()),
+			);
 			expect(out.system[0].text.startsWith(BILLING_PREFIX)).toBe(true);
 			expect(out.system[1].text).toBe(AGENT_SDK_IDENTITY);
 			// The legacy identity pi sent is dropped entirely.
@@ -76,9 +120,7 @@ describe("injectBillingHeader", () => {
 		});
 
 		it("formats the header as cc_version / cc_entrypoint / cch plus prompt and turn stamps", () => {
-			const out = injectBillingHeader(claudePayload()) as {
-				system: Array<{ text: string }>;
-			};
+			const out = parseShape(SystemOnly, injectBillingHeader(claudePayload()));
 			const header = out.system[0].text;
 			// Field order matches real 2.1.295 first-party traffic. The cch is a
 			// placeholder; the wrapped transport resolves it post-serialization.
@@ -88,53 +130,68 @@ describe("injectBillingHeader", () => {
 		});
 
 		it("stamps the first prompt of a session as index 0, turn 1", () => {
-			const out = injectBillingHeader(claudePayload(), {
-				sessionId: "turn-shape",
-				device: null,
-			}) as { system: Array<{ text: string }> };
+			const out = parseShape(
+				SystemOnly,
+				injectBillingHeader(claudePayload(), {
+					sessionId: "turn-shape",
+					device: null,
+				}),
+			);
 			expect(out.system[0].text).toContain("cc_prompt_index=0;");
 			expect(out.system[0].text).toContain("cc_turn_index=1;");
 		});
 
 		it("advances the turn within one prompt and starts a new one per user message", () => {
 			const ctx = { sessionId: "turn-tracking", device: null };
-			const first = injectBillingHeader(claudePayload(), ctx) as {
-				system: Array<{ text: string }>;
-			};
+			const first = parseShape(
+				SystemOnly,
+				injectBillingHeader(claudePayload(), ctx),
+			);
 			// Tool-result continuation: same prompt, next turn.
-			const continuation = injectBillingHeader(
-				claudePayload({
-					messages: [
-						{ role: "user", content: [{ type: "text", text: "Say hello." }] },
-						{ role: "assistant", content: [{ type: "text", text: "Hi." }] },
-						{
-							role: "user",
-							content: [{ type: "tool_result", tool_use_id: "t1" }],
-						},
-					],
-				}),
-				ctx,
-			) as { system: Array<{ text: string }> };
+			const continuation = parseShape(
+				SystemOnly,
+				injectBillingHeader(
+					claudePayload({
+						messages: [
+							{ role: "user", content: [{ type: "text", text: "Say hello." }] },
+							{ role: "assistant", content: [{ type: "text", text: "Hi." }] },
+							{
+								role: "user",
+								content: [{ type: "tool_result", tool_use_id: "t1" }],
+							},
+						],
+					}),
+					ctx,
+				),
+			);
 			// A new user text prompt: prompt index advances, prompt id changes.
-			const second = injectBillingHeader(
-				claudePayload({
-					messages: [
-						{ role: "user", content: [{ type: "text", text: "Say hello." }] },
-						{ role: "assistant", content: [{ type: "text", text: "Hi." }] },
-						{ role: "user", content: [{ type: "text", text: "Now goodbye." }] },
-					],
-				}),
-				ctx,
-			) as { system: Array<{ text: string }> };
+			const second = parseShape(
+				SystemOnly,
+				injectBillingHeader(
+					claudePayload({
+						messages: [
+							{ role: "user", content: [{ type: "text", text: "Say hello." }] },
+							{ role: "assistant", content: [{ type: "text", text: "Hi." }] },
+							{
+								role: "user",
+								content: [{ type: "text", text: "Now goodbye." }],
+							},
+						],
+					}),
+					ctx,
+				),
+			);
 
-			const idOf = (t: { text: string }) =>
-				t.text.match(/cc_prompt_id=([0-9a-f-]{36});/)?.[1];
 			expect(first.system[0].text).toContain("cc_prompt_index=0;");
 			expect(continuation.system[0].text).toContain("cc_turn_index=2;");
-			expect(idOf(continuation.system[0])).toBe(idOf(first.system[0]));
+			expect(promptIdOf(continuation.system[0])).toBe(
+				promptIdOf(first.system[0]),
+			);
 			expect(second.system[0].text).toContain("cc_prompt_index=1;");
 			expect(second.system[0].text).toContain("cc_turn_index=1;");
-			expect(idOf(second.system[0])).not.toBe(idOf(first.system[0]));
+			expect(promptIdOf(second.system[0])).not.toBe(
+				promptIdOf(first.system[0]),
+			);
 		});
 
 		it("relocates third-party system text into the first user message (array content)", () => {
@@ -151,13 +208,7 @@ describe("injectBillingHeader", () => {
 					},
 				],
 			};
-			const out = injectBillingHeader(payload) as {
-				system: Array<{ text: string }>;
-				messages: Array<{
-					role: string;
-					content: { type: string; text: string }[];
-				}>;
-			};
+			const out = parseShape(Relocated, injectBillingHeader(payload));
 			// Only billing header + Agent SDK identity remain in system[].
 			expect(out.system.map((e) => e.text)).toEqual([
 				expect.stringMatching(new RegExp(`^${BILLING_PREFIX}`)),
@@ -178,13 +229,7 @@ describe("injectBillingHeader", () => {
 				],
 				messages: [{ role: "user", content: "Hello there." }],
 			};
-			const out = injectBillingHeader(payload) as {
-				system: Array<{ text: string }>;
-				messages: Array<{
-					role: string;
-					content: Array<{ type: string; text: string }>;
-				}>;
-			};
+			const out = parseShape(Relocated, injectBillingHeader(payload));
 			expect(out.system.length).toBe(2);
 			const firstUser = out.messages.find((m) => m.role === "user");
 			expect(firstUser).toBeDefined();
@@ -216,15 +261,32 @@ describe("injectBillingHeader", () => {
 				messages: [{ role: "user", content: "Hello." }],
 			};
 
-			const out = injectBillingHeader(payload) as {
-				system: Array<{ text: string; cache_control?: typeof oneHour }>;
-				messages: Array<{
-					content: Array<{
-						text: string;
-						cache_control?: typeof oneHour;
-					}>;
-				}>;
-			};
+			const CacheControl = Type.Object({
+				type: Type.String(),
+				ttl: Type.String(),
+			});
+			const out = parseShape(
+				Type.Object({
+					system: Type.Array(
+						Type.Object({
+							text: Type.String(),
+							cache_control: Type.Optional(CacheControl),
+						}),
+					),
+					messages: Type.Array(
+						Type.Object({
+							content: Type.Array(
+								Type.Object({
+									type: Type.String(),
+									text: Type.String(),
+									cache_control: Type.Optional(CacheControl),
+								}),
+							),
+						}),
+					),
+				}),
+				injectBillingHeader(payload),
+			);
 
 			expect(out.system[0].cache_control).toBeUndefined();
 			expect(out.system[1].cache_control).toEqual(oneHour);
@@ -238,10 +300,13 @@ describe("injectBillingHeader", () => {
 
 	describe("metadata.user_id device fingerprint", () => {
 		it("adds the device identity with the session id, real-CC key order", () => {
-			const out = injectBillingHeader(claudePayload(), {
-				sessionId: "sess-1",
-				device: { deviceId: "ab".repeat(32), accountUuid: "" },
-			}) as { metadata?: { user_id?: string } };
+			const out = parseShape(
+				WithMetadata,
+				injectBillingHeader(claudePayload(), {
+					sessionId: "sess-1",
+					device: { deviceId: "ab".repeat(32), accountUuid: "" },
+				}),
+			);
 			expect(out.metadata?.user_id).toBe(
 				JSON.stringify({
 					device_id: "ab".repeat(32),
@@ -252,17 +317,20 @@ describe("injectBillingHeader", () => {
 		});
 
 		it("sends no metadata without a device identity", () => {
-			const out = injectBillingHeader(claudePayload(), {
-				device: null,
-			}) as { metadata?: unknown };
+			const out = parseShape(
+				Type.Object({ metadata: Type.Optional(Type.Unknown()) }),
+				injectBillingHeader(claudePayload(), { device: null }),
+			);
 			expect(out.metadata).toBeUndefined();
 		});
 
 		it("merges into existing payload metadata instead of replacing it", () => {
-			const out = injectBillingHeader(
-				claudePayload({ metadata: { trace: "keep" } }),
-				{ device: { deviceId: "cd".repeat(32), accountUuid: "u-1" } },
-			) as { metadata?: Record<string, string> };
+			const out = parseShape(
+				WithMetadata,
+				injectBillingHeader(claudePayload({ metadata: { trace: "keep" } }), {
+					device: { deviceId: "cd".repeat(32), accountUuid: "u-1" },
+				}),
+			);
 			expect(out.metadata?.trace).toBe("keep");
 			expect(out.metadata?.user_id).toContain('"account_uuid":"u-1"');
 		});

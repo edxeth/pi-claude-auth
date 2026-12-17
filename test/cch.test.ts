@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import { Type } from "typebox";
 import { patchClaudeCodeCch, xxHash64 } from "../src/cch.ts";
 import { injectBillingHeader } from "../src/transforms.ts";
+import { parseJson, parseShape } from "./helpers/shape.ts";
+
+const SystemTexts = Type.Object({
+	system: Type.Array(Type.Object({ text: Type.String() })),
+});
 
 const encoder = new TextEncoder();
 
@@ -57,9 +63,14 @@ describe("patchClaudeCodeCch", () => {
 				},
 			],
 		};
-		const patched = JSON.parse(
+		const patched = parseJson(
+			Type.Object({
+				...SystemTexts.properties,
+				messages: Type.Array(Type.Unknown()),
+				tools: Type.Array(Type.Unknown()),
+			}),
 			patchClaudeCodeCch(JSON.stringify(body)),
-		) as typeof body;
+		);
 		expect(patched.system[0].text).toMatch(/cch=[0-9a-f]{5};$/u);
 		expect(patched.system[0].text).not.toContain("cch=00000");
 		expect(patched.messages[0]).toEqual(body.messages[0]);
@@ -121,17 +132,14 @@ describe("billing -> cch end-to-end pipeline", () => {
 				{ role: "user", content: [{ type: "text", text: "Say hi." }] },
 			],
 		};
-		const injected = injectBillingHeader(payload) as {
-			system: Array<{ text: string }>;
-		};
+		const injected = parseShape(SystemTexts, injectBillingHeader(payload));
 		expect(injected).toBeDefined();
 		expect(injected.system[0].text).toContain("cch=00000");
 
-		const patched = JSON.parse(
+		const patched = parseJson(
+			SystemTexts,
 			patchClaudeCodeCch(JSON.stringify(injected)),
-		) as {
-			system: Array<{ text: string }>;
-		};
+		);
 		// The digest now sits mid-block: prompt/turn fields follow cch.
 		expect(patched.system[0].text).toMatch(/cch=[0-9a-f]{5}; cc_prompt_id=/u);
 		expect(patched.system[0].text).not.toContain("cch=00000");
