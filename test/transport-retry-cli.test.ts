@@ -3,13 +3,18 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { JsonObject } from "@earendil-works/pi-ai";
+import type { FileSink } from "bun";
+import { Type } from "typebox";
+import type { Static } from "typebox";
+import { parseJson, parseShape } from "./helpers/shape.ts";
 
 const extension = fileURLToPath(new URL("../src/index.ts", import.meta.url));
 const model = "claude-sonnet-4-5";
 const reset =
 	"read tcp 192.0.2.1:12345->192.0.2.2:443: read: connection reset by peer";
 
-function event(type: string, fields: Record<string, unknown> = {}): string {
+function event(type: string, fields: JsonObject = {}): string {
 	return `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
 }
 
@@ -55,36 +60,43 @@ function failure(message = reset, type = "api_error"): string {
 	return event("error", { error: { type, message } });
 }
 
-type JsonRecord = Record<string, unknown>;
+/** The part of a provider request body the tests compare. */
+const RequestBody = Type.Object({ messages: Type.Array(Type.Unknown()) });
 
-function record(value: unknown): JsonRecord {
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {
-		throw new Error("Expected a JSON record in CLI fixture");
-	}
-	// SAFETY: the runtime check establishes an object indexed by JSON field names.
-	return value as JsonRecord;
+/** One line of pi's JSON/RPC event output. */
+const CliEvent = Type.Object({ type: Type.String() });
+
+const MessageEndEvent = Type.Object({
+	type: Type.Literal("message_end"),
+	message: Type.Object({
+		role: Type.String(),
+		stopReason: Type.Optional(Type.String()),
+	}),
+});
+
+interface FixtureOptions {
+	enabled?: boolean;
+	maxRetries?: number;
+	toolCalls?: boolean;
+	abortDuringRetry?: boolean;
 }
 
-async function runFixture(
-	responses: Array<string>,
-	options: {
-		enabled?: boolean;
-		maxRetries?: number;
-		toolCalls?: boolean;
-		abortDuringRetry?: boolean;
-	} = {},
-) {
+function piExecutable(): string {
 	const executable = Bun.which("pi");
 	if (!executable) {
 		throw new Error("CLI integration tests require pi on PATH");
 	}
-	const directory = await mkdtemp(join(tmpdir(), "claude-transport-retry-"));
-	const requests: Array<JsonRecord> = [];
+	return executable;
+}
+
+/** A local Anthropic endpoint that replays `responses`, repeating the last one. */
+function fixtureServer(responses: Array<string>) {
+	const requests: Array<Static<typeof RequestBody>> = [];
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
 		async fetch(request) {
-			requests.push(record(await request.json()));
+			requests.push(parseShape(RequestBody, await request.json()));
 			const response =
 				responses[Math.min(requests.length - 1, responses.length - 1)];
 			if (response === undefined) {
@@ -95,129 +107,184 @@ async function runFixture(
 			});
 		},
 	});
-	let child: ReturnType<typeof Bun.spawn> | undefined;
-	let timer: ReturnType<typeof setTimeout> | undefined;
-	try {
-		await writeFile(
-			join(directory, "settings.json"),
-			JSON.stringify({
-				retry: {
-					enabled: options.enabled ?? true,
-					maxRetries: options.maxRetries ?? 2,
-					baseDelayMs: options.abortDuringRetry ? 1000 : 10,
-					provider: { maxRetries: 0 },
-				},
-				compaction: { enabled: false },
-			}),
-		);
-		await writeFile(
-			join(directory, "models.json"),
-			JSON.stringify({
-				providers: {
-					anthropic: {
-						baseUrl: `http://127.0.0.1:${server.port}`,
-						apiKey: "synthetic-fixture-key",
-					},
-				},
-			}),
-		);
-		const running = Bun.spawn(
-			[
-				executable,
-				"--offline",
-				"--no-extensions",
-				"-e",
-				extension,
-				"--no-skills",
-				"--no-context-files",
-				"--no-mcp",
-				"--no-session",
-				...(options.toolCalls ? ["--tools", "bash"] : ["--no-tools"]),
-				"--no-prompt-templates",
-				"--no-themes",
-				"--thinking",
-				"off",
-				"--model",
-				`anthropic/${model}`,
-				"--mode",
-				options.abortDuringRetry ? "rpc" : "json",
-				"--system-prompt",
-				"Reply concisely.",
-				...(options.abortDuringRetry ? [] : ["Reply with exactly OK."]),
-			],
-			{
-				cwd: directory,
-				env: {
-					PATH: process.env.PATH,
-					HOME: directory,
-					PI_CODING_AGENT_DIR: directory,
-					PI_OFFLINE: "1",
-					PI_TELEMETRY: "0",
-					PI_SKIP_VERSION_CHECK: "1",
-					ANTHROPIC_CLI_VERSION: "2.1.295",
-				},
-				stdin: "pipe",
-				stdout: "pipe",
-				stderr: "pipe",
+	return { server, requests };
+}
+
+async function writeFixtureConfig(
+	directory: string,
+	port: number | undefined,
+	options: FixtureOptions,
+): Promise<void> {
+	await writeFile(
+		join(directory, "settings.json"),
+		JSON.stringify({
+			retry: {
+				enabled: options.enabled ?? true,
+				maxRetries: options.maxRetries ?? 2,
+				baseDelayMs: options.abortDuringRetry ? 1000 : 10,
+				provider: { maxRetries: 0 },
 			},
-		);
-		child = running;
-		timer = setTimeout(() => running.kill(), 20_000);
-		const events: Array<JsonRecord> = [];
-		const output = (async () => {
-			const decoder = new TextDecoder();
-			let buffer = "";
-			for await (const chunk of running.stdout) {
-				buffer += decoder.decode(chunk, { stream: true });
-				let newline: number;
-				while ((newline = buffer.indexOf("\n")) >= 0) {
-					const line = buffer.slice(0, newline);
-					buffer = buffer.slice(newline + 1);
-					if (!line.trim()) {
-						continue;
-					}
-					const value = record(JSON.parse(line));
-					events.push(value);
-					if (options.abortDuringRetry && value.type === "auto_retry_start") {
-						running.stdin.write('{"id":"cancel","type":"abort"}\n');
-					}
-					if (options.abortDuringRetry && value.type === "agent_settled") {
-						running.stdin.end();
-					}
-				}
-			}
-			expect(buffer + decoder.decode()).toBe("");
-		})();
-		if (options.abortDuringRetry) {
-			running.stdin.write(
-				'{"id":"prompt","type":"prompt","message":"Reply with exactly OK."}\n',
-			);
-		} else {
-			running.stdin.end();
+			compaction: { enabled: false },
+		}),
+	);
+	await writeFile(
+		join(directory, "models.json"),
+		JSON.stringify({
+			providers: {
+				anthropic: {
+					baseUrl: `http://127.0.0.1:${port}`,
+					apiKey: "synthetic-fixture-key",
+				},
+			},
+		}),
+	);
+}
+
+function piArguments(options: FixtureOptions): Array<string> {
+	const rpc = options.abortDuringRetry === true;
+	return [
+		"--offline",
+		"--no-extensions",
+		"-e",
+		extension,
+		"--no-skills",
+		"--no-context-files",
+		"--no-mcp",
+		"--no-session",
+		...(options.toolCalls ? ["--tools", "bash"] : ["--no-tools"]),
+		"--no-prompt-templates",
+		"--no-themes",
+		"--thinking",
+		"off",
+		"--model",
+		`anthropic/${model}`,
+		"--mode",
+		rpc ? "rpc" : "json",
+		"--system-prompt",
+		"Reply concisely.",
+		...(rpc ? [] : ["Reply with exactly OK."]),
+	];
+}
+
+function spawnPi(directory: string, options: FixtureOptions) {
+	return Bun.spawn([piExecutable(), ...piArguments(options)], {
+		cwd: directory,
+		env: {
+			PATH: process.env.PATH,
+			HOME: directory,
+			PI_CODING_AGENT_DIR: directory,
+			PI_OFFLINE: "1",
+			PI_TELEMETRY: "0",
+			PI_SKIP_VERSION_CHECK: "1",
+			ANTHROPIC_CLI_VERSION: "2.1.295",
+		},
+		stdin: "pipe",
+		stdout: "pipe",
+		stderr: "pipe",
+	});
+}
+
+/** Newline-delimited lines of a byte stream; the stream must end with a newline. */
+async function* lines(
+	stream: ReadableStream<Uint8Array>,
+): AsyncGenerator<string> {
+	const decoder = new TextDecoder();
+	let buffer = "";
+	for await (const chunk of stream) {
+		buffer += decoder.decode(chunk, { stream: true });
+		let newline: number;
+		while ((newline = buffer.indexOf("\n")) >= 0) {
+			yield buffer.slice(0, newline);
+			buffer = buffer.slice(newline + 1);
 		}
-		const [, stderr, exitCode] = await Promise.all([
+	}
+	expect(buffer + decoder.decode()).toBe("");
+}
+
+/** RPC client side of the abort fixture: abort the first retry, then hang up. */
+async function steerRpc(stdin: FileSink, eventType: string): Promise<void> {
+	if (eventType === "auto_retry_start") {
+		await stdin.write('{"id":"cancel","type":"abort"}\n');
+	}
+	if (eventType === "agent_settled") {
+		await stdin.end();
+	}
+}
+
+async function readEvents(
+	running: ReturnType<typeof spawnPi>,
+	rpc: boolean,
+): Promise<Array<Static<typeof CliEvent>>> {
+	const events: Array<Static<typeof CliEvent>> = [];
+	for await (const line of lines(running.stdout)) {
+		if (!line.trim()) {
+			continue;
+		}
+		const value = parseJson(CliEvent, line);
+		events.push(value);
+		if (rpc) {
+			await steerRpc(running.stdin, value.type);
+		}
+	}
+	return events;
+}
+
+/** Start the run: an RPC prompt, or close stdin for a one-shot JSON run. */
+async function sendInput(
+	running: ReturnType<typeof spawnPi>,
+	rpc: boolean,
+): Promise<void> {
+	if (rpc) {
+		await running.stdin.write(
+			'{"id":"prompt","type":"prompt","message":"Reply with exactly OK."}\n',
+		);
+	} else {
+		await running.stdin.end();
+	}
+}
+
+async function runPi(directory: string, options: FixtureOptions) {
+	const rpc = options.abortDuringRetry === true;
+	const running = spawnPi(directory, options);
+	const timer = setTimeout(() => running.kill(), 20_000);
+	try {
+		const output = readEvents(running, rpc);
+		await sendInput(running, rpc);
+		const [events, stderr, exitCode] = await Promise.all([
 			output,
 			new Response(running.stderr).text(),
 			running.exited,
 		]);
 		expect(exitCode, stderr).toBe(0);
+		return events;
+	} finally {
+		clearTimeout(timer);
+		if (running.exitCode === null) {
+			running.kill();
+			await running.exited;
+		}
+	}
+}
+
+async function runFixture(
+	responses: Array<string>,
+	options: FixtureOptions = {},
+) {
+	const directory = await mkdtemp(join(tmpdir(), "claude-transport-retry-"));
+	const { server, requests } = fixtureServer(responses);
+	try {
+		await writeFixtureConfig(directory, server.port, options);
+		const events = await runPi(directory, options);
 		expect(events.filter((e) => e.type === "extension_error")).toEqual([]);
-		const messages = events
-			.filter((e) => e.type === "message_end")
-			.map((e) => record(e.message));
+		const messages = events.flatMap((e) =>
+			e.type === "message_end" ? [parseShape(MessageEndEvent, e).message] : [],
+		);
 		const toolEffects = options.toolCalls
 			? await readFile(join(directory, "calls.txt"), "utf8")
 			: undefined;
 		return { requests, events, messages, toolEffects };
 	} finally {
-		if (timer) {
-			clearTimeout(timer);
-		}
-		if (child && child.exitCode === null) {
-			child.kill();
-			await child.exited;
-		}
-		server.stop(true);
+		await server.stop(true);
 		await rm(directory, { recursive: true, force: true });
 	}
 }
