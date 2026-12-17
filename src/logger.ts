@@ -7,6 +7,12 @@ const JWT_PATTERN = /^eyJ[A-Za-z0-9_-]{10,}/;
 
 type LogMode = "disabled" | "file" | "stream";
 
+/** A diagnostic field value; undefined fields are left out of the line. */
+type LogValue = string | number | boolean | undefined;
+
+/** Structured fields of one diagnostic event. */
+type LogFields = Readonly<Record<string, LogValue>>;
+
 let mode: LogMode = "disabled";
 let logFilePath: string | null = null;
 let logStream: Writable | null = null;
@@ -47,7 +53,7 @@ export function initLogger(options?: { stream?: Writable }): void {
 	writeFileSync(logFilePath, "", "utf8");
 }
 
-export function log(event: string, data?: Record<string, unknown>): void {
+export function log(event: string, data?: LogFields): void {
 	if (mode === "disabled") {
 		return;
 	}
@@ -72,7 +78,7 @@ function closeLogger(): void {
 	logStream = null;
 }
 
-function redactValue(key: string, value: unknown): unknown {
+function redactValue(key: string, value: LogValue): LogValue {
 	if (typeof value !== "string") {
 		return value;
 	}
@@ -93,8 +99,8 @@ function redactValue(key: string, value: unknown): unknown {
 	return value;
 }
 
-function redact(data: Record<string, unknown>): Record<string, unknown> {
-	const result: Record<string, unknown> = {};
+function redact(data: LogFields): Record<string, LogValue> {
+	const result: Record<string, LogValue> = {};
 	for (const [key, value] of Object.entries(data)) {
 		result[key] = redactValue(key, value);
 	}
