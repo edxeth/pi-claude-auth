@@ -12,12 +12,18 @@ import type {
 	ExtensionContext,
 	ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
-import loadExtension from "../src/index.ts";
+import { createClaudeAuthExtension } from "../src/index.ts";
+import { closeLogger, log } from "../src/logger.ts";
+import { AMBIENT_EXTENSION_ENV, scopeEnv } from "./helpers/env.ts";
 import { fakeFetch } from "./helpers/fake-fetch.ts";
 import { createFakePi, fakeContext, fakeUI } from "./helpers/fake-pi.ts";
 import type { FakePi } from "./helpers/fake-pi.ts";
 
 const originalFetch = globalThis.fetch;
+
+// The injected null identity keeps the real ~/.claude.json unread: the
+// wiring does not depend on the machine's Claude Code identity.
+const loadExtension = createClaudeAuthExtension(async () => null);
 
 interface RegisteredOverlay {
 	id: string;
@@ -65,10 +71,30 @@ async function startSession(spy: FakePi, ctx: ExtensionContext): Promise<void> {
 	}
 }
 
+async function shutdown(spy: FakePi): Promise<void> {
+	for (const handler of spy.handlers.session_shutdown) {
+		await handler(
+			{ type: "session_shutdown", reason: "quit" },
+			fakeContext({}),
+		);
+	}
+}
+
 describe("extension wiring (Pi owns the OAuth lifecycle)", () => {
 	let dir: string;
+	let restoreEnv: () => void;
 
 	beforeEach(() => {
+		// Ambient debug/transport-only settings must neither redirect writes
+		// nor change the full wiring under test, and PI_OFFLINE would turn the
+		// version fetch failure below into a silent offline resolution. Prior
+		// values come back afterwards.
+		restoreEnv = scopeEnv([
+			...AMBIENT_EXTENSION_ENV,
+			"PI_OFFLINE",
+			"PI_CODING_AGENT_DIR",
+			"ANTHROPIC_CLI_VERSION",
+		]);
 		dir = mkdtempSync(join(tmpdir(), "pi-claude-auth-"));
 		process.env.PI_CODING_AGENT_DIR = dir;
 		// Valid semver -> version resolver takes the "env" path (no network),
@@ -77,9 +103,11 @@ describe("extension wiring (Pi owns the OAuth lifecycle)", () => {
 	});
 
 	afterEach(() => {
+		// Close, never re-init: re-initializing would truncate a debug file
+		// the caller's own PI_CLAUDE_AUTH_DEBUG names.
+		closeLogger();
 		rmSync(dir, { recursive: true, force: true });
-		delete process.env.PI_CODING_AGENT_DIR;
-		delete process.env.ANTHROPIC_CLI_VERSION;
+		restoreEnv();
 		globalThis.fetch = originalFetch;
 	});
 
@@ -156,6 +184,77 @@ describe("extension wiring (Pi owns the OAuth lifecycle)", () => {
 		expect(registryAccesses).toBe(0);
 		expect(registry.authWrites).toEqual([]);
 		expect(readFileSync(authPath, "utf8")).toBe(authBefore);
+	});
+
+	// Requirement: pi's session_shutdown closes the debug log file, so a
+	// reload or quit leaves no descriptor behind and later lines are not written.
+	it("closes the debug log on session_shutdown", async () => {
+		// PI_CODING_AGENT_DIR is the temp dir, so "1" logs inside it.
+		process.env.PI_CLAUDE_AUTH_DEBUG = "1";
+		const logPath = join(dir, "pi-claude-auth-debug.log");
+		const spy = makeSpyPi();
+		await loadExtension(spy.api);
+		log("cch_patched", { cch: "aaaaa" });
+
+		const ctx = fakeContext({});
+		for (const handler of spy.handlers.session_shutdown) {
+			await handler({ type: "session_shutdown", reason: "quit" }, ctx);
+		}
+		// A sentinel cch no other line carries.
+		log("cch_patched", { cch: "5e5e5" });
+
+		const text = readFileSync(logPath, "utf8");
+		expect(text).toContain('"cch":"aaaaa"');
+		expect(text).not.toContain("5e5e5");
+	});
+
+	// Requirement (F1): pi's cached extension loader reuses one factory for
+	// overlapping sessions that share the process-wide debug file. A later
+	// session must not empty it, and shutting down either session first
+	// (twice, too) must leave the other one logging until it shuts down.
+	it.each([
+		["A shuts down first", [0, 1] as const],
+		["B shuts down first", [1, 0] as const],
+	])(
+		"keeps the shared debug log open for overlapping sessions (%s)",
+		async (_label, order) => {
+			process.env.PI_CLAUDE_AUTH_DEBUG = "1";
+			const logPath = join(dir, "pi-claude-auth-debug.log");
+			const sessions = [makeSpyPi()];
+			await loadExtension(sessions[0].api);
+			log("cch_patched", { cch: "a0001" });
+			sessions.push(makeSpyPi());
+			await loadExtension(sessions[1].api);
+
+			await shutdown(sessions[order[0]]);
+			await shutdown(sessions[order[0]]);
+			log("cch_patched", { cch: "a0002" });
+			await shutdown(sessions[order[1]]);
+			log("cch_patched", { cch: "a0003" });
+
+			const text = readFileSync(logPath, "utf8");
+			expect(text).toContain('"cch":"a0001"');
+			expect(text).toContain('"cch":"a0002"');
+			expect(text).not.toContain("a0003");
+		},
+	);
+
+	// Requirement: a load that fails after the logger opened releases its
+	// ownership, so a failed instance never keeps the debug file open.
+	it("releases the debug log when loading fails", async () => {
+		process.env.PI_CLAUDE_AUTH_DEBUG = "1";
+		const logPath = join(dir, "pi-claude-auth-debug.log");
+		const failing = createClaudeAuthExtension(async () => {
+			throw new Error("identity read failed");
+		});
+		const failure = await failing(makeSpyPi().api).then(
+			() => null,
+			(error: unknown) => error,
+		);
+		expect(failure).toEqual(new Error("identity read failed"));
+		log("cch_patched", { cch: "f0001" });
+
+		expect(readFileSync(logPath, "utf8")).not.toContain("f0001");
 	});
 
 	it("reports a version fetch failure without opening a blocking custom UI", async () => {

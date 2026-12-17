@@ -7,6 +7,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import type { DeviceIdentity } from "../src/device-id.ts";
 import { createClaudeAuthExtension } from "../src/index.ts";
+import { AMBIENT_EXTENSION_ENV, scopeEnv } from "./helpers/env.ts";
 import { fakeFetch } from "./helpers/fake-fetch.ts";
 import { createRuntimePi } from "./helpers/fake-pi.ts";
 import { parseJson } from "./helpers/shape.ts";
@@ -129,8 +130,16 @@ describe("request behavior under the registered overlay", () => {
 	let dir: string;
 	let runtime: ModelRuntime;
 	let captured: Array<CapturedRequest>;
+	let restoreEnv: () => void;
 
 	beforeEach(async () => {
+		// Ambient debug/transport-only settings must neither redirect writes
+		// nor change the wiring under test; prior values come back afterwards.
+		restoreEnv = scopeEnv([
+			...AMBIENT_EXTENSION_ENV,
+			"PI_CODING_AGENT_DIR",
+			"ANTHROPIC_CLI_VERSION",
+		]);
 		dir = mkdtempSync(join(tmpdir(), "pi-claude-auth-request-"));
 		process.env.PI_CODING_AGENT_DIR = dir;
 		process.env.ANTHROPIC_CLI_VERSION = "1.2.3";
@@ -152,8 +161,7 @@ describe("request behavior under the registered overlay", () => {
 	afterEach(() => {
 		globalThis.fetch = originalFetch;
 		rmSync(dir, { recursive: true, force: true });
-		delete process.env.PI_CODING_AGENT_DIR;
-		delete process.env.ANTHROPIC_CLI_VERSION;
+		restoreEnv();
 	});
 
 	async function captureRequest(

@@ -61,7 +61,10 @@ function failure(message = reset, type = "api_error"): string {
 }
 
 /** The part of a provider request body the tests compare. */
-const RequestBody = Type.Object({ messages: Type.Array(Type.Unknown()) });
+const RequestBody = Type.Object({
+	system: Type.Optional(Type.Unknown()),
+	messages: Type.Array(Type.Unknown()),
+});
 
 /** One line of pi's JSON/RPC event output. */
 const CliEvent = Type.Object({ type: Type.String() });
@@ -79,6 +82,8 @@ interface FixtureOptions {
 	maxRetries?: number;
 	toolCalls?: boolean;
 	abortDuringRetry?: boolean;
+	/** Run with PI_CLAUDE_AUTH_TRANSPORT_ONLY=1. */
+	transportOnly?: boolean;
 }
 
 function piExecutable(): string {
@@ -155,7 +160,7 @@ function piArguments(options: FixtureOptions): Array<string> {
 		"--no-prompt-templates",
 		"--no-themes",
 		"--thinking",
-		"off",
+		options.transportOnly ? "high" : "off",
 		"--model",
 		`anthropic/${model}`,
 		"--mode",
@@ -177,6 +182,9 @@ function spawnPi(directory: string, options: FixtureOptions) {
 			PI_TELEMETRY: "0",
 			PI_SKIP_VERSION_CHECK: "1",
 			ANTHROPIC_CLI_VERSION: "2.1.295",
+			...(options.transportOnly
+				? { PI_CLAUDE_AUTH_TRANSPORT_ONLY: "1" }
+				: null),
 		},
 		stdin: "pipe",
 		stdout: "pipe",
@@ -381,14 +389,19 @@ test("honors abort during native retry backoff without another request", async (
 	expect(result.messages.filter((m) => m.role === "user")).toHaveLength(1);
 }, 25_000);
 
-function tool(id: string, command: string, complete: boolean): string {
+function tool(
+	id: string,
+	command: string,
+	complete: boolean,
+	index = 0,
+): string {
 	return (
 		event("content_block_start", {
-			index: 0,
+			index,
 			content_block: { type: "tool_use", id, name: "bash", input: {} },
 		}) +
 		event("content_block_delta", {
-			index: 0,
+			index,
 			delta: {
 				type: "input_json_delta",
 				partial_json: complete
@@ -397,7 +410,7 @@ function tool(id: string, command: string, complete: boolean): string {
 			},
 		}) +
 		(complete
-			? event("content_block_stop", { index: 0 }) + finish("tool_use")
+			? event("content_block_stop", { index }) + finish("tool_use")
 			: failure())
 	);
 }
@@ -428,6 +441,101 @@ test("preserves completed tool work and discards an interrupted tool call", asyn
 	expect(JSON.stringify(result.requests[2]?.messages)).not.toContain(
 		"call_incomplete",
 	);
+	expect(result.messages.filter((m) => m.role === "user")).toHaveLength(1);
+	expect(
+		result.messages.filter((m) => m.role === "assistant").at(-1)?.stopReason,
+	).toBe("stop");
+}, 25_000);
+
+// Synthetic values only: the fixture never sees real model reasoning.
+const syntheticThinking = "Synthetic fixture thinking.";
+const syntheticSignature = "c3ludGhldGljLWZpeHR1cmUtc2lnbmF0dXJl";
+
+function signedThinking(): string {
+	return (
+		event("content_block_start", {
+			index: 0,
+			content_block: { type: "thinking", thinking: "", signature: "" },
+		}) +
+		event("content_block_delta", {
+			index: 0,
+			delta: { type: "thinking_delta", thinking: syntheticThinking },
+		}) +
+		event("content_block_delta", {
+			index: 0,
+			delta: { type: "signature_delta", signature: syntheticSignature },
+		}) +
+		event("content_block_stop", { index: 0 })
+	);
+}
+
+// Contract: in transport-only mode a retry after a transient failure resends the
+// exact prefix: system prompt, user prompt, the signed thinking block with its
+// signature, the completed tool call and its tool result. An earlier edit can
+// cause a prefix mismatch even if the server accepts the continuation.
+test("transport-only retry resends signed thinking and tool results unchanged", async () => {
+	const result = await runFixture(
+		[
+			start() +
+				signedThinking() +
+				tool(
+					"call_signed",
+					"printf x >> calls.txt; printf tool-output",
+					true,
+					1,
+				),
+			start() + text("Partial") + failure(),
+			start() + text("OK") + finish(),
+		],
+		{ toolCalls: true, transportOnly: true },
+	);
+	expect(result.requests).toHaveLength(3);
+	expect(
+		result.events.filter((e) => e.type === "auto_retry_start"),
+	).toHaveLength(1);
+	expect(result.toolEffects).toBe("x");
+	const [initial, failed, retried] = result.requests;
+	expect(failed.system).toEqual(initial.system);
+	// The failed request already carried the real prefix, so equality below
+	// compares populated values, not two empty ones.
+	expect(JSON.stringify(failed.system)).toContain("Reply concisely.");
+	// Pi interleaves its own role "system" effort markers; the exact-equality
+	// checks below cover them, this one pins the conversation turns.
+	const turns = failed.messages.filter(
+		(m) =>
+			parseShape(Type.Object({ role: Type.String() }), m).role !== "system",
+	);
+	expect(turns).toMatchObject([
+		{
+			role: "user",
+			content: [{ type: "text", text: "Reply with exactly OK." }],
+		},
+		{
+			role: "assistant",
+			content: [
+				{
+					type: "thinking",
+					thinking: syntheticThinking,
+					signature: syntheticSignature,
+				},
+				{
+					type: "tool_use",
+					id: "call_signed",
+					name: "bash",
+					input: { command: "printf x >> calls.txt; printf tool-output" },
+				},
+			],
+		},
+		{
+			role: "user",
+			content: [{ type: "tool_result", tool_use_id: "call_signed" }],
+		},
+	]);
+	expect(turns).toHaveLength(3);
+	expect(JSON.stringify(turns[2])).toContain("tool-output");
+	expect(retried.system).toEqual(failed.system);
+	expect(retried.messages).toEqual(failed.messages);
+	expect(JSON.stringify(retried.messages)).not.toContain("Partial");
 	expect(result.messages.filter((m) => m.role === "user")).toHaveLength(1);
 	expect(
 		result.messages.filter((m) => m.role === "assistant").at(-1)?.stopReason,

@@ -5,8 +5,13 @@ import { join } from "node:path";
 import type { Api, Model } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import loadExtension from "../src/index.ts";
+import { createClaudeAuthExtension } from "../src/index.ts";
+import { AMBIENT_EXTENSION_ENV, scopeEnv } from "./helpers/env.ts";
 import { createRuntimePi } from "./helpers/fake-pi.ts";
+
+// The injected null identity keeps the real ~/.claude.json unread: catalog
+// preservation does not depend on the machine's Claude Code identity.
+const loadExtension = createClaudeAuthExtension(async () => null);
 
 /**
  * Regression tests for the provider-registration defect: the extension used to
@@ -53,8 +58,16 @@ function catalogOnlyModel(): Model<Api> {
 
 describe("catalog preservation under the extension (stream overlay, not provider replacement)", () => {
 	let dir: string;
+	let restoreEnv: () => void;
 
 	beforeEach(() => {
+		// Ambient debug/transport-only settings must neither redirect writes
+		// nor change the wiring under test; prior values come back afterwards.
+		restoreEnv = scopeEnv([
+			...AMBIENT_EXTENSION_ENV,
+			"PI_CODING_AGENT_DIR",
+			"ANTHROPIC_CLI_VERSION",
+		]);
 		dir = mkdtempSync(join(tmpdir(), "pi-claude-auth-catalog-"));
 		process.env.PI_CODING_AGENT_DIR = dir;
 		// Valid semver -> version resolver takes the "env" path (no network).
@@ -78,8 +91,7 @@ describe("catalog preservation under the extension (stream overlay, not provider
 
 	afterEach(async () => {
 		rmSync(dir, { recursive: true, force: true });
-		delete process.env.PI_CODING_AGENT_DIR;
-		delete process.env.ANTHROPIC_CLI_VERSION;
+		restoreEnv();
 	});
 
 	async function createRuntime(): Promise<ModelRuntime> {

@@ -16,7 +16,7 @@ import { Type } from "typebox";
 import { Writable } from "node:stream";
 import { createAnthropicStreamOverlay } from "../src/anthropic-provider.ts";
 import type { AnthropicStreamOverlay } from "../src/anthropic-provider.ts";
-import { initLogger } from "../src/logger.ts";
+import { closeLogger, initLogger } from "../src/logger.ts";
 import { parseJson, parseShape } from "./helpers/shape.ts";
 
 type RecordedCall =
@@ -247,7 +247,7 @@ describe("createAnthropicStreamOverlay", () => {
 		expect(result.system[0].text).toContain("x-anthropic-billing-header"); // billing injected after
 	});
 
-	it("leaves a payload with a null message as is and logs Node's member-read error", async () => {
+	it("leaves a payload with a null message as is and logs a redacted billing error", async () => {
 		// A null message fails the transform with the TypeError a plain `m.role`
 		// read gives; the payload goes out unsigned rather than half-rewritten.
 		const lines: Array<string> = [];
@@ -279,20 +279,29 @@ describe("createAnthropicStreamOverlay", () => {
 		try {
 			expect(await onPayload(base, MODEL)).toBeUndefined();
 		} finally {
-			initLogger();
+			// Close, never re-init: re-initializing would truncate a debug
+			// file the caller's own PI_CLAUDE_AUTH_DEBUG names.
+			closeLogger();
 		}
 
 		expect(base.system).toBe(system);
 		expect(system).toHaveLength(2);
-		// pi runs under Node, so the logged text is Node's wording for `null.role`.
-		const expected = "Cannot read properties of null (reading 'role')";
-		const LogLine = Type.Object({ event: Type.String(), error: Type.String() });
-		expect(lines.map((line) => parseJson(LogLine, line))).toEqual([
-			expect.objectContaining({
-				event: "billing_header_error",
-				error: expected,
-			}),
-		]);
+		// One error event per failed transform; the debug log is meant for bug
+		// reports, so it records that the error had text but never the text, nor
+		// the token.
+		const LogLine = Type.Object(
+			{
+				ts: Type.String(),
+				event: Type.Literal("billing_header_error"),
+				error: Type.Literal("redacted"),
+				errorLength: Type.Number({ exclusiveMinimum: 0 }),
+			},
+			{ additionalProperties: false },
+		);
+		expect(lines).toHaveLength(1);
+		parseJson(LogLine, lines[0]);
+		expect(lines[0]).not.toContain("role");
+		expect(lines[0]).not.toContain("sk-ant-oat-xyz");
 	});
 
 	it("maps Claude Code's one-hour cache env var to Pi's long retention", () => {

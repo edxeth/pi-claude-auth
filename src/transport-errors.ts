@@ -1,3 +1,4 @@
+import { isRetryableAssistantError } from "@earendil-works/pi-ai";
 import type {
 	MessageEndEvent,
 	MessageEndEventResult,
@@ -69,6 +70,14 @@ export function normalizeTransportError(
 	}
 	const text = transportMessage(message.errorMessage);
 	if (!text || !TRANSIENT_TRANSPORT_FAILURE.test(text)) {
+		return undefined;
+	}
+	// Opt-in transport-only mode defers to the running Pi's own classifier:
+	// what Pi already retries stays byte-identical.
+	if (
+		process.env.PI_CLAUDE_AUTH_TRANSPORT_ONLY === "1" &&
+		isRetryableAssistantError(message)
+	) {
 		return undefined;
 	}
 	// Preserve the original diagnostic; only add a phrase Pi's retry classifier

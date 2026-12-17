@@ -1,8 +1,7 @@
 # AGENTS.md
 
-pi-claude-auth: a pi extension overlaying Pi's built-in Anthropic provider so
-OAuth subscription traffic carries the Claude Code client fingerprint and bills
-against the Claude Pro/Max plan instead of per-token "extra usage".
+pi-claude-auth: Pi transport error handling with a default Anthropic overlay.
+Do not infer billing from local checks. See the warning in README.md.
 
 ## Fingerprint protocol
 
@@ -21,7 +20,7 @@ Verified byte-for-byte against real Claude Code 2.1.295 first-party traffic
 - Identity `system[1]`: "You are a Claude agent, built on Anthropic's Claude
   Agent SDK." (SDK/non-interactive shape; interactive CC sends the legacy
   line). `src/transforms.ts` swaps pi's legacy identity and relocates all
-  other system text into the first user message — mandatory for plan billing.
+  other system text into the first user message.
 - Transport headers: `user-agent: claude-cli/<ver> (external, sdk-cli)`,
   `x-app: cli`, `x-claude-code-session-id`, per-request `x-client-request-id`,
   `x-claude-code-prompt-id` (mirrors cc_prompt_id),
