@@ -15,7 +15,7 @@ Verified byte-for-byte against real Claude Code 2.1.295 first-party traffic
   (new prompt per user message; tool-result continuations advance the turn).
 - cc_version suffix: sha256("59cf53e54c78" + chars [4,7,20] of first user
   text + semver), first 3 hex.
-- cch: XXH64, seed `0x4d659218e32a3268`, over the serialized body with
+- cch: XXH64, seed `0x4d659218e32a3268` (`CCH_SEED`), over the serialized body with
   `model=""` and `max_tokens` deleted; low 20 bits as 5 hex. Resolved after
   SDK serialization by the wrapped fetch in `src/cch.ts`.
 - Identity `system[1]`: "You are a Claude agent, built on Anthropic's Claude
