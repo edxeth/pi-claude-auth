@@ -43,6 +43,13 @@ Verified byte-for-byte against real Claude Code 2.1.295 first-party traffic
   then check `~/.pi/agent/pi-claude-auth-debug.log` for `device_identity`,
   `billing_header_injected`, and `cch_patched`. Success of the turn plus those
   events is the pass signal; the smoke cannot observe billing routing.
+  The overlay signs only OAuth requests: when pi's `anthropic` provider uses
+  an API key (for example a `~/.pi/agent/models.json` override), the turn
+  succeeds without those two events and proves nothing.
+- Offline smoke (no quota): set `PI_CODING_AGENT_DIR` to a temp dir whose
+  `auth.json` holds a fake `anthropic` OAuth entry and whose `models.json`
+  points `providers.anthropic.baseUrl` at a local capture server, then run
+  the smoke with `-ne -e ./src/index.ts` and check the captured request.
 - Fingerprint ground truth is real Claude Code binaries, not community
   write-ups (at least one popular reverse-engineering doc mislabels cch). To
   re-verify after a protocol change: download the current
