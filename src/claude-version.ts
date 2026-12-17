@@ -83,14 +83,18 @@ function parseStateEntry(parsed: unknown): CachedClaudeCodeVersion | null {
 	if (!isValidSemver(entry.version) || !isCachedVersionSource(entry.source)) {
 		return null;
 	}
-	const updatedAt =
-		"updatedAt" in entry && typeof entry.updatedAt === "string"
-			? Date.parse(entry.updatedAt)
-			: Number.NaN;
+	const updatedAt = parseUpdatedAt(entry);
 	if (Number.isNaN(updatedAt)) {
 		return null;
 	}
 	return { version: entry.version, updatedAt, source: entry.source };
+}
+
+/** Epoch ms of the entry's ISO `updatedAt`; NaN when missing or invalid. */
+function parseUpdatedAt(entry: object): number {
+	return "updatedAt" in entry && typeof entry.updatedAt === "string"
+		? Date.parse(entry.updatedAt)
+		: Number.NaN;
 }
 
 /** Parse the legacy `{ version, fetchedAt, source }` file; null when unusable. */
