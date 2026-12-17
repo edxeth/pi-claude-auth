@@ -49,10 +49,6 @@ interface StateFile {
 	};
 }
 
-interface RegistryLatestResponse {
-	version?: unknown;
-}
-
 function isValidSemver(value: unknown): value is string {
 	return (
 		typeof value === "string" &&
@@ -66,6 +62,51 @@ function getStatePath(): string {
 
 function isCachedVersionSource(value: unknown): value is CachedVersionSource {
 	return value === "npm" || value === "env";
+}
+
+function isObject(value: unknown): value is object {
+	return typeof value === "object" && value !== null;
+}
+
+/** Whether a filesystem error reports that the target already exists. */
+function isAlreadyExistsError(error: unknown): boolean {
+	return isObject(error) && "code" in error && error.code === "EEXIST";
+}
+
+/** Parse the `claudeCode` entry of STATE_FILE; null when unusable. */
+function parseStateEntry(parsed: unknown): CachedClaudeCodeVersion | null {
+	const entry =
+		isObject(parsed) && "claudeCode" in parsed ? parsed.claudeCode : undefined;
+	if (!isObject(entry) || !("version" in entry) || !("source" in entry)) {
+		return null;
+	}
+	if (!isValidSemver(entry.version) || !isCachedVersionSource(entry.source)) {
+		return null;
+	}
+	const updatedAt =
+		"updatedAt" in entry && typeof entry.updatedAt === "string"
+			? Date.parse(entry.updatedAt)
+			: Number.NaN;
+	if (Number.isNaN(updatedAt)) {
+		return null;
+	}
+	return { version: entry.version, updatedAt, source: entry.source };
+}
+
+/** Parse the legacy `{ version, fetchedAt, source }` file; null when unusable. */
+function parseLegacyCache(parsed: unknown): CachedClaudeCodeVersion | null {
+	if (!isObject(parsed) || !("version" in parsed) || !("fetchedAt" in parsed)) {
+		return null;
+	}
+	if (!isValidSemver(parsed.version) || typeof parsed.fetchedAt !== "number") {
+		return null;
+	}
+	const source = "source" in parsed ? parsed.source : undefined;
+	return {
+		version: parsed.version,
+		updatedAt: parsed.fetchedAt,
+		source: isCachedVersionSource(source) ? source : "npm",
+	};
 }
 
 /**
@@ -82,21 +123,7 @@ async function readCachedVersion(): Promise<CachedClaudeCodeVersion | null> {
 async function readStateFile(): Promise<CachedClaudeCodeVersion | null> {
 	try {
 		const raw = await readFile(getStatePath(), "utf8");
-		const entry = (JSON.parse(raw) as Partial<StateFile> | null)?.claudeCode;
-		if (!entry || !isValidSemver(entry.version)) {
-			return null;
-		}
-		if (!isCachedVersionSource(entry.source)) {
-			return null;
-		}
-		const updatedAt =
-			typeof entry.updatedAt === "string"
-				? Date.parse(entry.updatedAt)
-				: Number.NaN;
-		if (Number.isNaN(updatedAt)) {
-			return null;
-		}
-		return { version: entry.version, updatedAt, source: entry.source };
+		return parseStateEntry(JSON.parse(raw));
 	} catch {
 		return null;
 	}
@@ -173,34 +200,21 @@ async function migrateLegacyCache(): Promise<void> {
 				chmodSync(path, 0o600);
 			}
 		} catch (error) {
-			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+			if (!isAlreadyExistsError(error)) {
+				throw error;
+			}
 		}
 	}
 	await rm(legacyPath, { force: true });
 	log("legacy_cache_removed", { path: legacyPath });
 }
 
-/** Read the legacy `{ version, fetchedAt, source }` file; null when unusable. */
+/** Read the legacy cache file; null when missing or unusable. */
 async function readLegacyCache(
 	path: string,
 ): Promise<CachedClaudeCodeVersion | null> {
 	try {
-		const parsed = JSON.parse(await readFile(path, "utf8")) as {
-			version?: unknown;
-			fetchedAt?: unknown;
-			source?: unknown;
-		} | null;
-		if (!parsed || !isValidSemver(parsed.version)) {
-			return null;
-		}
-		if (typeof parsed.fetchedAt !== "number") {
-			return null;
-		}
-		return {
-			version: parsed.version,
-			updatedAt: parsed.fetchedAt,
-			source: isCachedVersionSource(parsed.source) ? parsed.source : "npm",
-		};
+		return parseLegacyCache(JSON.parse(await readFile(path, "utf8")));
 	} catch {
 		return null;
 	}
@@ -217,8 +231,10 @@ async function fetchLatestVersion(): Promise<string | null> {
 		if (!response.ok) {
 			return null;
 		}
-		const json = (await response.json()) as RegistryLatestResponse;
-		return isValidSemver(json.version) ? json.version : null;
+		const json: unknown = await response.json();
+		return isObject(json) && "version" in json && isValidSemver(json.version)
+			? json.version
+			: null;
 	} catch {
 		return null;
 	} finally {
@@ -263,7 +279,7 @@ export async function revalidateClaudeCodeVersion(): Promise<void> {
  */
 export async function initializeClaudeCodeVersion(): Promise<ClaudeCodeVersionResolution> {
 	// The cache is optional: a failed migration only costs a fresh npm lookup.
-	await migrateLegacyCache().catch((error) => {
+	await migrateLegacyCache().catch((error: unknown) => {
 		log("legacy_cache_migration_error", {
 			error: error instanceof Error ? error.message : String(error),
 		});

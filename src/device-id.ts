@@ -23,25 +23,42 @@ export interface DeviceIdentity {
 	accountUuid: string;
 }
 
-interface ClaudeJson {
-	userID?: unknown;
-	oauthAccount?: { accountUuid?: unknown };
-}
-
 function defaultClaudeJsonPath(): string {
 	return join(homedir(), ".claude.json");
 }
 
-async function readIdentity(path: string): Promise<DeviceIdentity | null> {
-	const parsed = JSON.parse(await readFile(path, "utf8")) as ClaudeJson;
-	if (typeof parsed.userID !== "string" || parsed.userID.length === 0) {
+function isObject(value: unknown): value is object {
+	return typeof value === "object" && value !== null;
+}
+
+function accountUuidOf(claudeJson: object): string {
+	const account =
+		"oauthAccount" in claudeJson ? claudeJson.oauthAccount : undefined;
+	return isObject(account) &&
+		"accountUuid" in account &&
+		typeof account.accountUuid === "string"
+		? account.accountUuid
+		: "";
+}
+
+/** Parse the `~/.claude.json` fields of the fingerprint; null without a device id. */
+function parseIdentity(claudeJson: unknown): DeviceIdentity | null {
+	if (
+		!isObject(claudeJson) ||
+		!("userID" in claudeJson) ||
+		typeof claudeJson.userID !== "string" ||
+		claudeJson.userID.length === 0
+	) {
 		return null;
 	}
-	const accountUuid =
-		typeof parsed.oauthAccount?.accountUuid === "string"
-			? parsed.oauthAccount.accountUuid
-			: "";
-	return { deviceId: parsed.userID, accountUuid };
+	return {
+		deviceId: claudeJson.userID,
+		accountUuid: accountUuidOf(claudeJson),
+	};
+}
+
+async function readIdentity(path: string): Promise<DeviceIdentity | null> {
+	return parseIdentity(JSON.parse(await readFile(path, "utf8")));
 }
 
 // One in-flight read per path, so startup and tests share the first result
