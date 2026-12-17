@@ -1,9 +1,29 @@
-import { afterEach, beforeEach, describe, expect, it } from "bun:test";
+import {
+	afterAll,
+	afterEach,
+	beforeAll,
+	beforeEach,
+	describe,
+	expect,
+	it,
+} from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { SessionManager } from "@earendil-works/pi-coding-agent";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { Api, AssistantMessage, Model } from "@earendil-works/pi-ai";
+import {
+	ModelRegistry,
+	ModelRuntime,
+	SessionManager,
+} from "@earendil-works/pi-coding-agent";
+import type {
+	AgentEndEvent,
+	ExtensionCommandContext,
+	ExtensionContext,
+	ExtensionUIContext,
+	SessionBeforeTreeEvent,
+	SessionEntry,
+} from "@earendil-works/pi-coding-agent";
 import {
 	computeBranchTarget,
 	getRefusalMode,
@@ -11,8 +31,13 @@ import {
 	shouldHandleRefusal,
 	supportsCommandDispatch,
 } from "../src/retry-refusal.ts";
-
-type Handler = (...args: Array<unknown>) => unknown;
+import {
+	createFakePi,
+	fakeCommandContext,
+	fakeContext,
+	fakeUI,
+} from "./helpers/fake-pi.ts";
+import type { FakePi, HandlerRegistry } from "./helpers/fake-pi.ts";
 
 const ZERO_USAGE = {
 	input: 0,
@@ -73,6 +98,41 @@ function appendToolResult(
 	});
 }
 
+/** A session with one user prompt and one completed tool batch. */
+function makeToolBatchSession(): SessionManager {
+	const session = SessionManager.inMemory();
+	appendUser(session, "Do the task");
+	const call = { id: "t1", name: "read" };
+	appendToolCalls(session, [call]);
+	appendToolResult(session, call, "file contents");
+	return session;
+}
+
+/** The role of a message entry; fails for any other entry. */
+function messageRole(entry: SessionEntry | undefined): string {
+	expect(entry?.type).toBe("message");
+	if (entry?.type !== "message") {
+		throw new Error(`expected a message entry, got ${entry?.type}`);
+	}
+	return entry.message.role;
+}
+
+function leafIdOf(session: SessionManager): string {
+	const leafId = session.getLeafId();
+	if (leafId === null) {
+		throw new Error("the session has no leaf");
+	}
+	return leafId;
+}
+
+function lastEntryId(entries: Array<SessionEntry>): string {
+	const last = entries.at(-1);
+	if (!last) {
+		throw new Error("the session has no entries");
+	}
+	return last.id;
+}
+
 let savedMode: string | undefined;
 beforeEach(() => {
 	savedMode = process.env.PI_CLAUDE_AUTH_REFUSAL_MODE;
@@ -86,6 +146,54 @@ afterEach(() => {
 	}
 });
 
+// A ModelRegistry needs a runtime; one offline runtime serves every harness.
+let runtimeDir: string;
+let modelRuntime: ModelRuntime;
+beforeAll(async () => {
+	runtimeDir = mkdtempSync(join(tmpdir(), "pi-claude-auth-refusal-models-"));
+	modelRuntime = await ModelRuntime.create({
+		authPath: join(runtimeDir, "auth.json"),
+		modelsPath: null,
+		modelsStorePath: join(runtimeDir, "models-store.json"),
+		allowModelNetwork: false,
+		refreshOnCreate: false,
+	});
+});
+afterAll(() => {
+	rmSync(runtimeDir, { recursive: true, force: true });
+});
+
+/** A real ModelRegistry whose lookups answer from a fixed model list. */
+class FixedModelRegistry extends ModelRegistry {
+	constructor(
+		runtime: ModelRuntime,
+		private readonly fixedModels: Array<Model<Api>>,
+	) {
+		super(runtime);
+	}
+
+	override find(provider: string, modelId: string): Model<Api> | undefined {
+		return this.fixedModels.find(
+			(model) => model.provider === provider && model.id === modelId,
+		);
+	}
+}
+
+function anthropicModel(id: string, name: string): Model<Api> {
+	return {
+		id,
+		name,
+		api: "anthropic-messages",
+		provider: "anthropic",
+		baseUrl: "https://api.anthropic.com",
+		reasoning: true,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 200_000,
+		maxTokens: 64_000,
+	};
+}
+
 const fableRefusal = {
 	role: "assistant",
 	provider: "anthropic",
@@ -93,6 +201,20 @@ const fableRefusal = {
 	stopReason: "error",
 	errorMessage: "The request was blocked by a safety classifier",
 } as const;
+
+/** A complete assistant message as pi stores it, built from refusal fields. */
+function assistantMessage(
+	fields: Partial<AssistantMessage> = {},
+): AssistantMessage {
+	return {
+		...fableRefusal,
+		content: [],
+		api: "anthropic-messages",
+		usage: ZERO_USAGE,
+		timestamp: Date.now(),
+		...fields,
+	};
+}
 
 // The exact error pi-ai throws when an Anthropic fallback block arrives after
 // output has started (pi-ai dist/api/anthropic-messages.js).
@@ -102,7 +224,6 @@ const MID_OUTPUT_FALLBACK_ERROR =
 interface HarnessOptions {
 	action?: "continue" | "edit";
 	mode?: "tui" | "rpc" | "json" | "print";
-	refusedModel?: { provider: string; id: string; name: string };
 	editorDraft?: string;
 	piVersion?: string;
 	/** Simulate another extension owning the bare command name (pi renames
@@ -110,265 +231,299 @@ interface HarnessOptions {
 	commandNameCollision?: boolean;
 	session?: SessionManager;
 	trigger?: "toolResult" | "user";
-	initializeSession?: boolean;
 	setupSession?: (session: SessionManager) => void;
 }
 
-function createHarness(options: HarnessOptions = {}) {
-	const handlers: Record<string, Array<Handler>> = {};
-	const notifications: Array<unknown> = [];
-	const sentMessages: Array<unknown> = [];
-	const appendedEntries: Array<unknown> = [];
-	const editorValues: Array<string> = [];
-	const selectedModels: Array<unknown> = [];
-	const commands: Record<
-		string,
-		{ handler: (...args: Array<unknown>) => unknown }
-	> = {};
-	const sentUserMessages: Array<{ text: string; options: unknown }> = [];
-	const navigateTreeCalls: Array<{ targetId: string }> = [];
-	const dispatches: Array<Promise<unknown>> = [];
-	const menuTitles: Array<string> = [];
-	let menuCalls = 0;
-	let editorText = options.editorDraft ?? "";
-	let idleGateOpen = true;
-	let idleWaiters: Array<() => void> = [];
-
-	const refusedModel = options.refusedModel ?? {
-		provider: "anthropic",
-		id: "claude-fable-5",
-		name: "Claude Fable 5",
-	};
-	const fallbackModel = {
-		provider: "anthropic",
-		id: "claude-opus-4-8",
-		name: "Claude Opus 4.8",
-	};
-
+/** The harness session: the caller's setup, or a prompt plus one tool batch. */
+function harnessSession(options: HarnessOptions): SessionManager {
 	const session = options.session ?? SessionManager.inMemory();
-	if (options.initializeSession !== false) {
-		if (options.setupSession) {
-			options.setupSession(session);
-		} else {
-			appendUser(session, "Do the task");
-			if (options.trigger !== "user") {
-				const call = { id: "t1", name: "read" };
-				appendToolCalls(session, [call]);
-				appendToolResult(session, call, "binary contents");
-			}
+	if (options.setupSession) {
+		options.setupSession(session);
+		return session;
+	}
+	appendUser(session, "Do the task");
+	if (options.trigger !== "user") {
+		const call = { id: "t1", name: "read" };
+		appendToolCalls(session, [call]);
+		appendToolResult(session, call, "binary contents");
+	}
+	return session;
+}
+
+/** The menu choice for the configured action; undefined cancels the menu. */
+function menuChoice(
+	action: HarnessOptions["action"],
+	choices: Array<string>,
+): string | undefined {
+	if (action === "continue") {
+		return choices[0];
+	}
+	return action === "edit" ? choices[1] : undefined;
+}
+
+/** True when a session_before_tree result cancels the navigation. */
+function cancelsNavigation(result: unknown): boolean {
+	return (
+		typeof result === "object" &&
+		result !== null &&
+		"cancel" in result &&
+		Boolean(result.cancel)
+	);
+}
+
+/**
+ * Where pi's tree navigation moves the leaf: user and custom messages lift
+ * their text to the editor and rewind to their parent; anything else becomes
+ * the leaf.
+ */
+function navigationTarget(
+	entry: SessionEntry,
+	targetId: string,
+): { newLeafId: string | null; editorText?: string } {
+	const lifts =
+		(entry.type === "message" && entry.message.role === "user") ||
+		entry.type === "custom_message";
+	return lifts
+		? { newLeafId: entry.parentId, editorText: "" }
+		: { newLeafId: targetId };
+}
+
+function moveLeaf(session: SessionManager, newLeafId: string | null): void {
+	if (newLeafId === null) {
+		session.resetLeaf();
+	} else {
+		session.branch(newLeafId);
+	}
+}
+
+/**
+ * Fake pi session around the real refusal handler: a typed fake ExtensionAPI,
+ * event and command contexts, and a real SessionManager. It records what the
+ * extension asks pi to do.
+ */
+class RefusalHarness {
+	readonly appendedEntries: Array<{ customType: string; data: unknown }> = [];
+	readonly notifications: Array<{ message: string; kind?: string }> = [];
+	readonly sentMessages: Array<{ message: unknown; options: unknown }> = [];
+	readonly sentUserMessages: Array<{ text: string; options: unknown }> = [];
+	readonly editorValues: Array<string> = [];
+	readonly selectedModels: Array<Model<Api>> = [];
+	readonly navigateTreeCalls: Array<{ targetId: string }> = [];
+	readonly menuTitles: Array<string> = [];
+	readonly refusedModel = anthropicModel("claude-fable-5", "Claude Fable 5");
+	readonly fallbackModel = anthropicModel("claude-opus-4-8", "Claude Opus 4.8");
+	readonly session: SessionManager;
+	readonly triggerId: string;
+	readonly pi: FakePi;
+	readonly ctx: ExtensionContext;
+	readonly commandCtx: ExtensionCommandContext;
+	private readonly dispatches: Array<Promise<void>> = [];
+	private editorText: string;
+	private idleGateOpen = true;
+	private idleWaiters: Array<() => void> = [];
+
+	constructor(private readonly options: HarnessOptions) {
+		this.editorText = options.editorDraft ?? "";
+		this.session = harnessSession(options);
+		this.triggerId = leafIdOf(this.session);
+		this.pi = this.createPi();
+		const mode = options.mode ?? "tui";
+		const parts = {
+			mode,
+			hasUI: mode === "tui" || mode === "rpc",
+			model: this.refusedModel,
+			modelRegistry: new FixedModelRegistry(modelRuntime, [
+				this.fallbackModel,
+				this.refusedModel,
+			]),
+			sessionManager: this.session,
+			ui: this.createUI(),
+		};
+		this.ctx = fakeContext(parts);
+		this.commandCtx = fakeCommandContext({
+			...parts,
+			waitForIdle: () => this.waitForIdle(),
+			navigateTree: (targetId) => this.navigateTree(targetId),
+		});
+		registerRetryAfterRefusal(this.pi.api, {
+			piVersion: options.piVersion ?? "0.84.2",
+		});
+	}
+
+	get handlers(): HandlerRegistry {
+		return this.pi.handlers;
+	}
+
+	get commands(): FakePi["commands"] {
+		return this.pi.commands;
+	}
+
+	get menuCalls(): number {
+		return this.menuTitles.length;
+	}
+
+	blockIdle(): void {
+		this.idleGateOpen = false;
+	}
+
+	releaseIdle(): void {
+		this.idleGateOpen = true;
+		for (const resolve of this.idleWaiters) {
+			resolve();
+		}
+		this.idleWaiters = [];
+	}
+
+	/** Wait for every command the extension dispatched. */
+	async settle(): Promise<void> {
+		await Promise.all(this.dispatches);
+	}
+
+	/** Fire agent_end for a run that ended with `messages`. */
+	async endRun(messages: AgentEndEvent["messages"]): Promise<void> {
+		for (const handler of this.handlers.agent_end) {
+			await handler({ type: "agent_end", messages }, this.ctx);
 		}
 	}
-	const triggerId = session.getLeafId()!;
 
-	const pi = {
-		on(event: string, handler: Handler) {
-			handlers[event] = [...(handlers[event] ?? []), handler];
-		},
-		registerCommand(name: string, definition: { handler: Handler }) {
-			commands[name] = definition;
-		},
-		getCommands() {
-			if (options.commandNameCollision) {
-				return [];
-			}
-			return Object.keys(commands).map((name) => ({
-				name,
-				source: "extension",
-			}));
-		},
-		appendEntry(customType: string, data: unknown) {
-			appendedEntries.push({ customType, data });
-			session.appendCustomEntry(customType, data);
-		},
-		sendMessage(message: unknown, sendOptions: unknown) {
-			sentMessages.push({ message, options: sendOptions });
-		},
-		sendUserMessage(
-			text: string,
-			sendOptions?: { expandPromptTemplates?: boolean },
-		) {
-			sentUserMessages.push({ text, options: sendOptions });
-			// Mirror AgentSession.prompt(): commands dispatched with
-			// expandPromptTemplates execute immediately and record nothing.
-			if (sendOptions?.expandPromptTemplates && text.startsWith("/")) {
-				const spaceIndex = text.indexOf(" ");
-				const name =
-					spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
-				const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1);
-				const command = commands[name];
-				if (command) {
-					dispatches.push((async () => command.handler(args, commandCtx))());
-				}
-			}
-		},
-		async setModel(model: unknown) {
-			selectedModels.push(model);
-			return true;
-		},
-	} as unknown as ExtensionAPI;
+	/**
+	 * Persist the refusal like Pi does, then fire agent_end carrying the same
+	 * message object Pi stored. `beforeHandlers` simulates another extension
+	 * appending an entry — and moving the leaf — ahead of this one.
+	 */
+	async refuse(
+		beforeHandlers?: () => void,
+		errorMessage?: string,
+	): Promise<string> {
+		const refusal = assistantMessage(
+			errorMessage === undefined ? {} : { errorMessage },
+		);
+		const refusalId = this.session.appendMessage(refusal);
+		beforeHandlers?.();
+		await this.endRun([refusal]);
+		return refusalId;
+	}
 
-	const mode = options.mode ?? "tui";
-	const ctx = {
-		mode,
-		hasUI: mode === "tui" || mode === "rpc",
-		model: refusedModel,
-		modelRegistry: {
-			find(provider: string, id: string) {
-				if (provider !== "anthropic") {
-					return undefined;
-				}
-				if (id === fallbackModel.id) {
-					return fallbackModel;
-				}
-				if (id === refusedModel.id) {
-					return refusedModel;
-				}
-				return undefined;
+	private createPi(): FakePi {
+		return createFakePi({
+			...(this.options.commandNameCollision ? { getCommands: () => [] } : null),
+			appendEntry: (customType, data) => {
+				this.appendedEntries.push({ customType, data });
+				this.session.appendCustomEntry(customType, data);
 			},
-		},
-		sessionManager: session,
-		ui: {
-			notify(message: string, kind: string) {
-				notifications.push({ message, kind });
+			sendMessage: (message, options) => {
+				this.sentMessages.push({ message, options });
 			},
-			setEditorText(value: string) {
-				editorText = value;
-				editorValues.push(value);
-			},
-			getEditorText() {
-				return editorText;
-			},
-			async select(title: string, choices: Array<string>) {
-				menuCalls++;
-				menuTitles.push(title);
-				if (options.action === "continue") {
-					return choices[0];
+			sendUserMessage: (content, options) => {
+				if (typeof content !== "string") {
+					throw new Error("expected a text user message");
 				}
-				if (options.action === "edit") {
-					return choices[1];
+				this.sentUserMessages.push({ text: content, options });
+				// Mirror AgentSession.prompt(): commands dispatched with
+				// expandPromptTemplates execute immediately and record nothing.
+				if (options?.expandPromptTemplates && content.startsWith("/")) {
+					this.dispatch(content);
 				}
-				return undefined;
 			},
-		},
-	};
+			setModel: async (model) => {
+				this.selectedModels.push(model);
+				return true;
+			},
+		});
+	}
 
-	const commandCtx = {
-		mode,
-		hasUI: mode === "tui" || mode === "rpc",
-		model: refusedModel,
-		modelRegistry: ctx.modelRegistry,
-		sessionManager: session,
-		ui: ctx.ui,
-		waitForIdle: async () => {
-			if (!idleGateOpen) {
-				await new Promise<void>((resolve) => idleWaiters.push(resolve));
-			}
-		},
-		navigateTree: async (targetId: string) => {
-			navigateTreeCalls.push({ targetId });
-			// Mirrors pi 0.84.2 AgentSession.navigateTree() ordering exactly:
-			// the current-leaf no-op returns first (before any hook), then
-			// session_before_tree handlers are awaited, and only afterwards
-			// does the branch move happen.
-			if (targetId === session.getLeafId()) {
-				return { cancelled: false };
-			}
-			const oldLeafId = session.getLeafId();
-			const entry = session.getEntry(targetId);
-			if (!entry) {
-				throw new Error(`Entry ${targetId} not found`);
-			}
-			for (const handler of handlers.session_before_tree ?? []) {
-				const result = await handler({}, ctx);
-				if (result && typeof result === "object" && "cancel" in result) {
-					if ((result as { cancel: boolean }).cancel) {
-						return { cancelled: true };
-					}
-				}
-			}
-			// Real semantics: user and custom messages lift their text to the
-			// editor and rewind to their parent; anything else becomes the leaf.
-			let newLeafId: string | null;
-			let editorText: string | undefined;
-			if (
-				entry.type === "message" &&
-				(entry.message as { role?: string }).role === "user"
-			) {
-				newLeafId = entry.parentId;
-				editorText = "";
-			} else if (entry.type === "custom_message") {
-				newLeafId = entry.parentId;
-				editorText = "";
-			} else {
-				newLeafId = targetId;
-			}
-			if (newLeafId === null) {
-				session.resetLeaf();
-			} else {
-				session.branch(newLeafId);
-			}
-			for (const handler of handlers.session_tree ?? []) {
-				await handler({ newLeafId, oldLeafId }, ctx);
-			}
-			return { editorText, cancelled: false };
-		},
-	};
+	private dispatch(text: string): void {
+		const spaceIndex = text.indexOf(" ");
+		const name = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
+		const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1);
+		const command = this.commands[name];
+		if (command) {
+			this.dispatches.push(
+				(async () => command.handler(args, this.commandCtx))(),
+			);
+		}
+	}
 
-	registerRetryAfterRefusal(pi, { piVersion: options.piVersion ?? "0.84.2" });
-	return {
-		appendedEntries,
-		blockIdle() {
-			idleGateOpen = false;
-		},
-		commands,
-		commandCtx,
-		ctx,
-		editorValues,
-		fallbackModel,
-		navigateTreeCalls,
-		get menuCalls() {
-			return menuCalls;
-		},
-		handlers,
-		menuTitles,
-		notifications,
-		/**
-		 * Persist the refusal like Pi does, then fire agent_end carrying the same
-		 * message object Pi stored. `beforeHandlers` simulates another extension
-		 * appending an entry — and moving the leaf — ahead of this one.
-		 */
-		async refuse(beforeHandlers?: () => void, errorMessage?: string) {
-			const refusal = {
-				...fableRefusal,
-				...(errorMessage === undefined ? {} : { errorMessage }),
-				content: [],
-				api: "anthropic-messages",
-				usage: ZERO_USAGE,
-				timestamp: Date.now(),
-			};
-			const refusalId = session.appendMessage(refusal);
-			beforeHandlers?.();
-			for (const handler of handlers.agent_end ?? []) {
-				await handler({ messages: [refusal] }, ctx);
+	private createUI(): ExtensionUIContext {
+		return fakeUI({
+			notify: (message, kind) => {
+				this.notifications.push({ message, kind });
+			},
+			setEditorText: (value) => {
+				this.editorText = value;
+				this.editorValues.push(value);
+			},
+			getEditorText: () => this.editorText,
+			select: async (title, choices) => {
+				this.menuTitles.push(title);
+				return menuChoice(this.options.action, choices);
+			},
+		});
+	}
+
+	private async waitForIdle(): Promise<void> {
+		if (!this.idleGateOpen) {
+			await new Promise<void>((resolve) => {
+				this.idleWaiters.push(resolve);
+			});
+		}
+	}
+
+	private async beforeTreeCancelled(
+		targetId: string,
+		oldLeafId: string | null,
+	): Promise<boolean> {
+		const event: SessionBeforeTreeEvent = {
+			type: "session_before_tree",
+			preparation: {
+				targetId,
+				oldLeafId,
+				commonAncestorId: null,
+				entriesToSummarize: [],
+				userWantsSummary: false,
+			},
+			signal: new AbortController().signal,
+		};
+		for (const handler of this.handlers.session_before_tree) {
+			if (cancelsNavigation(await handler(event, this.ctx))) {
+				return true;
 			}
-			return refusalId;
-		},
-		selectedModels,
-		sentMessages,
-		sentUserMessages,
-		session,
-		releaseIdle() {
-			idleGateOpen = true;
-			for (const resolve of idleWaiters) {
-				resolve();
-			}
-			idleWaiters = [];
-		},
-		async settle() {
-			await Promise.all(dispatches);
-		},
-		triggerId,
-	};
+		}
+		return false;
+	}
+
+	/**
+	 * Mirrors pi 0.84.2 AgentSession.navigateTree() ordering exactly: the
+	 * current-leaf no-op returns first (before any hook), then
+	 * session_before_tree handlers are awaited, and only afterwards does the
+	 * branch move happen.
+	 */
+	private async navigateTree(
+		targetId: string,
+	): Promise<{ cancelled: boolean; editorText?: string }> {
+		this.navigateTreeCalls.push({ targetId });
+		const oldLeafId = this.session.getLeafId();
+		if (targetId === oldLeafId) {
+			return { cancelled: false };
+		}
+		const entry = this.session.getEntry(targetId);
+		if (!entry) {
+			throw new Error(`Entry ${targetId} not found`);
+		}
+		if (await this.beforeTreeCancelled(targetId, oldLeafId)) {
+			return { cancelled: true };
+		}
+		const { newLeafId, editorText } = navigationTarget(entry, targetId);
+		moveLeaf(this.session, newLeafId);
+		for (const handler of this.handlers.session_tree) {
+			await handler({ type: "session_tree", newLeafId, oldLeafId }, this.ctx);
+		}
+		return { editorText, cancelled: false };
+	}
+}
+
+function createHarness(options: HarnessOptions = {}): RefusalHarness {
+	return new RefusalHarness(options);
 }
 
 describe("refusal detection", () => {
@@ -456,20 +611,14 @@ describe("refusal detection", () => {
 
 	it("ignores runs that did not end in a refusal", async () => {
 		const harness = createHarness({ action: "continue" });
-		await harness.handlers.agent_end[0](
-			{
-				messages: [
-					{ role: "user", content: "hi" },
-					{
-						...fableRefusal,
-						model: "claude-opus-4-8",
-						stopReason: "stop",
-						errorMessage: undefined,
-					},
-				],
-			},
-			harness.ctx,
-		);
+		await harness.endRun([
+			{ role: "user", content: "hi", timestamp: Date.now() },
+			assistantMessage({
+				model: "claude-opus-4-8",
+				stopReason: "stop",
+				errorMessage: undefined,
+			}),
+		]);
 		expect(harness.menuCalls).toBe(0);
 		expect(harness.sentMessages).toEqual([]);
 	});
@@ -480,19 +629,13 @@ describe("refusal detection", () => {
 		expect(harness.menuCalls).toBe(1);
 
 		// The Opus 4.8 continuation ends in a normal assistant message.
-		await harness.handlers.agent_end[0](
-			{
-				messages: [
-					{
-						role: "assistant",
-						provider: "anthropic",
-						model: "claude-opus-4-8",
-						stopReason: "stop",
-					},
-				],
-			},
-			harness.ctx,
-		);
+		await harness.endRun([
+			assistantMessage({
+				model: "claude-opus-4-8",
+				stopReason: "stop",
+				errorMessage: undefined,
+			}),
+		]);
 		expect(harness.menuCalls).toBe(1);
 		expect(harness.sentMessages).toHaveLength(1);
 	});
@@ -512,25 +655,12 @@ describe("refusal mode", () => {
 });
 
 describe("branch target computation", () => {
-	function makeToolBatchSession() {
-		const session = SessionManager.inMemory();
-		appendUser(session, "Do the task");
-		const call = { id: "t1", name: "read" };
-		appendToolCalls(session, [call]);
-		appendToolResult(session, call, "file contents");
-		return session;
-	}
-
 	it("targets the tool-call batch parent when the trigger is a tool result", () => {
 		const session = makeToolBatchSession();
 		const leafId = session.getLeafId()!;
 		const target = computeBranchTarget(session, leafId);
 		expect(target).not.toBeNull();
-		const targetEntry = session.getEntry(target!);
-		expect(targetEntry?.type).toBe("message");
-		expect((targetEntry as { message: { role: string } }).message.role).toBe(
-			"user",
-		);
+		expect(messageRole(session.getEntry(target!))).toBe("user");
 	});
 
 	it("targets the parent when the trigger is a user message", () => {
@@ -551,11 +681,7 @@ describe("branch target computation", () => {
 		const leafId = session.getLeafId()!;
 		const target = computeBranchTarget(session, leafId);
 		expect(target).not.toBeNull();
-		const targetEntry = session.getEntry(target!);
-		expect(targetEntry?.type).toBe("message");
-		expect((targetEntry as { message: { role: string } }).message.role).toBe(
-			"user",
-		);
+		expect(messageRole(session.getEntry(target!))).toBe("user");
 	});
 });
 
@@ -625,7 +751,7 @@ describe("interactive refusal handling", () => {
 			},
 		]);
 		expect(harness.navigateTreeCalls).toEqual([
-			{ targetId: harness.session.getLeafId() },
+			{ targetId: leafIdOf(harness.session) },
 		]);
 		expect(harness.session.getLeafEntry()).toMatchObject({
 			type: "custom",
@@ -709,7 +835,7 @@ describe("interactive refusal handling", () => {
 			customType: "claude-refusal-branch",
 		});
 		// The no-op refresh keeps the marker as the leaf.
-		expect(harness.session.getLeafId()).toBe(fileEntries.at(-1).id);
+		expect(harness.session.getLeafId()).toBe(lastEntryId(fileEntries));
 		expect(harness.editorValues).toEqual(["change course before tool C"]);
 
 		// Pi's canonical branch retains the completed tool work.
@@ -810,7 +936,7 @@ describe("dispatched rewind (pi >= 0.84.2)", () => {
 		// The rewind targets the first batch's tool result; the marker that
 		// persists the selection becomes the leaf the refresh navigates to.
 		expect(harness.navigateTreeCalls).toEqual([
-			{ targetId: harness.session.getLeafId() },
+			{ targetId: leafIdOf(harness.session) },
 		]);
 		expect(harness.sentUserMessages).toEqual([
 			{
@@ -835,7 +961,7 @@ describe("dispatched rewind (pi >= 0.84.2)", () => {
 			customType: "claude-refusal-branch",
 		});
 		// The no-op navigation moves nothing: the marker stays the leaf.
-		expect(harness.session.getLeafId()).toBe(fileEntries.at(-1).id);
+		expect(harness.session.getLeafId()).toBe(lastEntryId(fileEntries));
 		expect(harness.session.getBranch().map((entry) => entry.id)).not.toContain(
 			refusalId,
 		);
@@ -926,7 +1052,7 @@ describe("dispatched rewind (pi >= 0.84.2)", () => {
 
 		expect(treeHookRan).toBe(false);
 		expect(harness.navigateTreeCalls).toEqual([
-			{ targetId: harness.session.getLeafId() },
+			{ targetId: leafIdOf(harness.session) },
 		]);
 		expect(
 			harness.session
