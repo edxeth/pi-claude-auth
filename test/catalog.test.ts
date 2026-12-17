@@ -27,7 +27,15 @@ import loadExtension from "../src/index.ts";
  */
 
 const CATALOG_ONLY_MODEL_ID = "claude-test-catalog-only";
-const STATIC_MODEL_ID = "claude-sonnet-4-5";
+// Taken from pi-ai's static list so it survives model retirements (pi 1.10
+// dropped claude-sonnet-4-5).
+const STATIC_MODEL_ID = (() => {
+	const id = builtinProviders()
+		.find((provider) => provider.id === "anthropic")
+		?.getModels()[0]?.id;
+	if (!id) throw new Error("pi-ai's built-in anthropic provider lists no models");
+	return id;
+})();
 
 function catalogOnlyModel(): Model<Api> {
 	return {
