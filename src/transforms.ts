@@ -5,6 +5,7 @@ import {
 } from "./signing.ts";
 import type { DeviceIdentity } from "./device-id.ts";
 import { nextTurn } from "./turn.ts";
+import { hasProperties, roleIs } from "./wire-message.ts";
 
 const BILLING_PREFIX = "x-anthropic-billing-header";
 // Identity line pi's built-in provider emits for OAuth tokens (our trigger).
@@ -17,17 +18,6 @@ const LEGACY_IDENTITY =
 const AGENT_SDK_IDENTITY =
 	"You are a Claude agent, built on Anthropic's Claude Agent SDK.";
 
-interface ContentBlock {
-	type?: string;
-	text?: string;
-}
-
-/** A message in the shape the Anthropic Messages API accepts. */
-interface WireMessage {
-	role?: string;
-	content?: string | Array<ContentBlock>;
-}
-
 /**
  * The parts of a Claude request that the billing transform reads and
  * rewrites. `payload` is the request object itself, mutated in place.
@@ -35,17 +25,15 @@ interface WireMessage {
 interface ClaudeRequest {
 	readonly payload: { system: unknown };
 	readonly system: ReadonlyArray<unknown>;
-	readonly messages: Array<WireMessage>;
+	readonly messages: ReadonlyArray<unknown>;
 }
 
 /** A system block that moves into the first user message. */
 interface RelocatedText {
 	readonly text: string;
-	readonly cacheControl: CacheControl | undefined;
+	/** The block's `cache_control` as sent (any value), if it had one. */
+	readonly cacheControl: unknown;
 }
-
-/** An Anthropic `cache_control` value, passed through as sent. */
-type CacheControl = object | null;
 
 /**
  * Per-request billing context resolved by the overlay: the session id (also
@@ -65,33 +53,6 @@ function isClaudeModel(model: unknown): model is string {
 	return typeof model === "string" && model.toLowerCase().includes("claude");
 }
 
-function isOptionalString(value: unknown): value is string | undefined {
-	return value === undefined || typeof value === "string";
-}
-
-function isContentBlock(value: unknown): value is ContentBlock {
-	return (
-		isObject(value) &&
-		isOptionalString("type" in value ? value.type : undefined) &&
-		isOptionalString("text" in value ? value.text : undefined)
-	);
-}
-
-function isWireContent(value: unknown): value is WireMessage["content"] {
-	return (
-		isOptionalString(value) ||
-		(Array.isArray(value) && value.every(isContentBlock))
-	);
-}
-
-function isWireMessage(value: unknown): value is WireMessage {
-	return (
-		isObject(value) &&
-		isOptionalString("role" in value ? value.role : undefined) &&
-		isWireContent("content" in value ? value.content : undefined)
-	);
-}
-
 function entryText(entry: unknown): string {
 	if (typeof entry === "string") {
 		return entry;
@@ -102,14 +63,15 @@ function entryText(entry: unknown): string {
 	return "";
 }
 
-function cacheControlOf(entry: unknown): CacheControl | undefined {
-	if (!isObject(entry) || !("cache_control" in entry)) {
-		return undefined;
-	}
-	const cacheControl = entry.cache_control;
-	return isObject(cacheControl) || cacheControl === null
-		? cacheControl
-		: undefined;
+/** Text with its block's `cache_control` as sent (any value; undefined when absent). */
+function withCacheControl(entry: unknown, text: string): RelocatedText {
+	return {
+		text,
+		cacheControl:
+			hasProperties(entry) && "cache_control" in entry
+				? entry.cache_control
+				: undefined,
+	};
 }
 
 /** Narrow a payload to a Claude model request with a system array. */
@@ -121,7 +83,7 @@ function parseClaudeRequest(payload: unknown): ClaudeRequest | undefined {
 		return undefined;
 	}
 	const messages = payload.messages;
-	if (!Array.isArray(messages) || !messages.every(isWireMessage)) {
+	if (!Array.isArray(messages)) {
 		return undefined;
 	}
 	// A missing or non-array system has no legacy identity: not OAuth.
@@ -129,7 +91,8 @@ function parseClaudeRequest(payload: unknown): ClaudeRequest | undefined {
 		return undefined;
 	}
 	const system: ReadonlyArray<unknown> = payload.system;
-	return { payload, system, messages };
+	const wireMessages: ReadonlyArray<unknown> = messages;
+	return { payload, system, messages: wireMessages };
 }
 
 /**
@@ -150,7 +113,7 @@ function relocatedTexts(system: ReadonlyArray<unknown>): Array<RelocatedText> {
 	for (const entry of system) {
 		const text = entryText(entry);
 		if (text.length > 0 && text !== LEGACY_IDENTITY) {
-			moved.push({ text, cacheControl: cacheControlOf(entry) });
+			moved.push(withCacheControl(entry, text));
 		}
 	}
 	return moved;
@@ -160,10 +123,11 @@ function relocatedTexts(system: ReadonlyArray<unknown>): Array<RelocatedText> {
  * The new system array: the billing block, then the Agent SDK identity with
  * the cache breakpoint pi had put on its legacy identity.
  */
-function signedSystem(
-	billingHeader: string,
-	identityCacheControl: CacheControl | undefined,
-) {
+function signedSystem(billingHeader: string, legacyIdentity: unknown) {
+	const identityCacheControl = withCacheControl(
+		legacyIdentity,
+		LEGACY_IDENTITY,
+	).cacheControl;
 	return [
 		{ type: "text", text: billingHeader },
 		{
@@ -181,14 +145,14 @@ function signedSystem(
  * that carries the last relocated cache breakpoint.
  */
 function prependToFirstUserMessage(
-	messages: Array<WireMessage>,
+	messages: ReadonlyArray<unknown>,
 	moved: ReadonlyArray<RelocatedText>,
 ): void {
 	if (moved.length === 0) {
 		return;
 	}
-	const firstUser = messages.find((m) => m.role === "user");
-	if (!firstUser) {
+	const firstUser = messages.find((m) => roleIs(m, "user"));
+	if (!hasProperties(firstUser)) {
 		return;
 	}
 	const prefixCacheControl = moved.findLast(
@@ -199,9 +163,11 @@ function prependToFirstUserMessage(
 		text: moved.map((entry) => entry.text).join("\n\n"),
 		...(prefixCacheControl ? { cache_control: prefixCacheControl } : null),
 	};
-	const content = firstUser.content;
+	const content = "content" in firstUser ? firstUser.content : undefined;
 	if (typeof content === "string") {
-		firstUser.content = [prefixBlock, { type: "text", text: content }];
+		Object.assign(firstUser, {
+			content: [prefixBlock, { type: "text", text: content }],
+		});
 	} else if (Array.isArray(content)) {
 		content.unshift(prefixBlock);
 	}
@@ -272,11 +238,11 @@ export function injectBillingHeader(
 	// prompt, etc.) into the first user message. Preserve Pi's cache breakpoints:
 	// the identity marker moves to the replacement identity, while the final
 	// relocated system marker moves with the combined prompt prefix.
-	const identityCacheControl = cacheControlOf(
-		system.find((entry) => entryText(entry) === LEGACY_IDENTITY),
+	const legacyIdentity = system.find(
+		(entry) => entryText(entry) === LEGACY_IDENTITY,
 	);
 	const moved = relocatedTexts(system);
-	request.payload.system = signedSystem(billingHeader, identityCacheControl);
+	request.payload.system = signedSystem(billingHeader, legacyIdentity);
 	prependToFirstUserMessage(messages, moved);
 
 	if (ctx.device) {

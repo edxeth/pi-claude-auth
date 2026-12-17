@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { hasProperties, roleIs, typeIs } from "./wire-message.ts";
 
 /**
  * Claude Code turn bookkeeping for the billing header.
@@ -32,11 +33,6 @@ export interface TurnStamp {
 	turnIndex: number;
 }
 
-interface WireMessage {
-	role?: string;
-	content?: string | Array<{ type?: string }>;
-}
-
 interface SessionTurnState {
 	promptId: string;
 	promptIndex: number;
@@ -49,18 +45,20 @@ interface SessionTurnState {
 // lifetime.
 const sessions = new Map<string, SessionTurnState>();
 
-function isToolResultContinuation(message: WireMessage): boolean {
-	const content = message.content;
+function isToolResultContinuation(message: object): boolean {
+	const content = "content" in message ? message.content : undefined;
 	return (
 		Array.isArray(content) &&
 		content.length > 0 &&
-		content.every((block) => block.type === "tool_result")
+		content.every((block: unknown) => typeIs(block, "tool_result"))
 	);
 }
 
-function findLastUserIndex(messages: Array<WireMessage>): number {
+function findLastUserIndex(messages: ReadonlyArray<unknown>): number {
 	for (let i = messages.length - 1; i >= 0; i--) {
-		if (messages[i]?.role === "user") {
+		const message = messages[i];
+		// Optional chaining in the original read: null entries never match.
+		if (message !== null && message !== undefined && roleIs(message, "user")) {
 			return i;
 		}
 	}
@@ -74,12 +72,12 @@ function findLastUserIndex(messages: Array<WireMessage>): number {
  */
 export function nextTurn(
 	sessionKey: string,
-	messages: Array<WireMessage>,
+	messages: ReadonlyArray<unknown>,
 ): TurnStamp {
 	const lastUserIndex = findLastUserIndex(messages);
 	const lastUser = lastUserIndex >= 0 ? messages[lastUserIndex] : undefined;
 	const continuation =
-		lastUser !== undefined && isToolResultContinuation(lastUser);
+		hasProperties(lastUser) && isToolResultContinuation(lastUser);
 
 	const state = sessions.get(sessionKey);
 	if (!state || (!continuation && lastUserIndex !== state.promptMessageIndex)) {
