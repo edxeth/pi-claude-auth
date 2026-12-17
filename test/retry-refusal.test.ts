@@ -381,6 +381,11 @@ class RefusalHarness {
 
 	/** Fire agent_end for a run that ended with `messages`. */
 	async endRun(messages: AgentEndEvent["messages"]): Promise<void> {
+		// A negative test must exercise the real handler, not pass because
+		// nothing listened.
+		if (this.handlers.agent_end.length === 0) {
+			throw new Error("the extension registered no agent_end handler");
+		}
 		for (const handler of this.handlers.agent_end) {
 			await handler({ type: "agent_end", messages }, this.ctx);
 		}
