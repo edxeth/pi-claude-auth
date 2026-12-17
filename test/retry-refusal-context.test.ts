@@ -11,12 +11,10 @@ import {
 	SessionManager,
 	SettingsManager,
 } from "@earendil-works/pi-coding-agent";
-import type {
-	ExtensionUIContext,
-	AgentSession,
-} from "@earendil-works/pi-coding-agent";
+import type { AgentSession } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { registerRetryAfterRefusal } from "../src/retry-refusal.ts";
+import { fakeUI } from "./helpers/fake-pi.ts";
 
 const resources: Array<{ session: AgentSession; dir: string }> = [];
 afterEach(() => {
@@ -84,7 +82,7 @@ async function createSession() {
 		tools: ["fixture_probe"],
 	});
 	resources.push({ session, dir });
-	const requests: Array<Message>[] = [];
+	const requests: Array<Array<Message>> = [];
 	const responses: Array<"answer" | "tool" | "refusal"> = [];
 	let onRefusal: (() => Promise<void>) | undefined;
 	// Fake only the provider and UI boundaries. Pi owns persistence, dispatch,
@@ -120,7 +118,7 @@ async function createSession() {
 			stopReason: refused ? "error" : response === "tool" ? "toolUse" : "stop",
 			...(refused
 				? { errorMessage: "The model refused to complete the request" }
-				: {}),
+				: null),
 			usage: {
 				input: 1,
 				output: 1,
@@ -144,10 +142,10 @@ async function createSession() {
 		return stream;
 	};
 	// No terminal renderer is involved; only the refusal dialog/editor methods
-	// of this external UI boundary are used by the extension under test.
+	// of this external UI boundary are used, and any other UI call fails.
 	await session.bindExtensions({
 		mode: "rpc",
-		uiContext: {
+		uiContext: fakeUI({
 			select: async (_title, options) => {
 				await onRefusal?.();
 				return options[1];
@@ -155,7 +153,7 @@ async function createSession() {
 			notify: () => {},
 			getEditorText: () => "",
 			setEditorText: () => {},
-		} as ExtensionUIContext,
+		}),
 		onError: (error) => {
 			throw new Error(error.error);
 		},
@@ -226,7 +224,9 @@ it("preserves completed tool work and drops only the refused tool batch", async 
 	const completedToolResult = requests[1].find(
 		(message) => message.role === "toolResult",
 	);
-	expect(completedToolResult).toBeDefined();
+	if (completedToolResult === undefined) {
+		throw new Error("the completed probe batch sent no tool result");
+	}
 
 	respondWith("tool", "refusal");
 	await session.prompt("Abandon the next probe batch.");

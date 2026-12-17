@@ -195,7 +195,7 @@ export function createRuntimePi(runtime: ModelRuntime): FakePi {
 
 /** An ExtensionUIContext built from the members a test supplies. */
 export function fakeUI(parts: Partial<ExtensionUIContext>): ExtensionUIContext {
-	return {
+	const ui: ExtensionUIContext = {
 		select: parts.select ?? unexpected("ui.select"),
 		confirm: parts.confirm ?? unexpected("ui.confirm"),
 		input: parts.input ?? unexpected("ui.input"),
@@ -236,6 +236,13 @@ export function fakeUI(parts: Partial<ExtensionUIContext>): ExtensionUIContext {
 		setToolsExpanded:
 			parts.setToolsExpanded ?? unexpected("ui.setToolsExpanded"),
 	};
+	if (parts.theme === undefined) {
+		// pi copies a bound UI context with object spread, which reads every
+		// enumerable property; hide the throwing getter from the copy so only a
+		// real use of the theme fails.
+		Object.defineProperty(ui, "theme", { enumerable: false });
+	}
+	return ui;
 }
 
 /** An ExtensionContext built from the members a test supplies. */

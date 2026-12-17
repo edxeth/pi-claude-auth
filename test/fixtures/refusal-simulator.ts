@@ -38,7 +38,24 @@ const SIMULATOR_MODELS: ProviderModels = [
 ];
 
 const wait = (ms: number) =>
-	new Promise<void>((resolve) => setTimeout(resolve, ms));
+	new Promise<void>((resolve) => {
+		setTimeout(resolve, ms);
+	});
+
+/** Normal response from whichever model the user chose for recovery. */
+function recoveryResponse(
+	_context: unknown,
+	_options: unknown,
+	state: { callCount: number },
+	model: { name: string },
+) {
+	return fauxAssistantMessage([
+		fauxThinking("The refusal was handled and the safe branch is active."),
+		fauxText(
+			`Recovery response from ${model.name} on provider call ${state.callCount}.`,
+		),
+	]);
+}
 
 /**
  * Deterministic Anthropic refusal simulator for manually exercising the real
@@ -58,19 +75,6 @@ export default function refusalSimulator(pi: ExtensionAPI): void {
 		tokensPerSecond: 120,
 		models: SIMULATOR_MODELS,
 	});
-
-	const recoveryResponse = (
-		_context: unknown,
-		_options: unknown,
-		state: { callCount: number },
-		model: { name: string },
-	) =>
-		fauxAssistantMessage([
-			fauxThinking("The refusal was handled and the safe branch is active."),
-			fauxText(
-				`Recovery response from ${model.name} on provider call ${state.callCount}.`,
-			),
-		]);
 
 	faux.setResponses([
 		fauxAssistantMessage(
