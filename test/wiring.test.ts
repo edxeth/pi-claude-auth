@@ -2,57 +2,49 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { ProviderConfig } from "@earendil-works/pi-coding-agent";
+import type { Provider } from "@earendil-works/pi-ai";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionContext,
+	ProviderConfig,
+} from "@earendil-works/pi-coding-agent";
 import loadExtension from "../src/index.ts";
+import { fakeFetch } from "./helpers/fake-fetch.ts";
+import { createFakePi, fakeContext, fakeUI } from "./helpers/fake-pi.ts";
+import type { FakePi } from "./helpers/fake-pi.ts";
 
 const originalFetch = globalThis.fetch;
-
-type Handler = (...args: Array<unknown>) => unknown;
 
 interface RegisteredOverlay {
 	id: string;
 	config: ProviderConfig;
 }
 
-/** The ExtensionAPI surface the extension uses, plus recorded call state. */
-interface SpyPi {
-	registerProvider(name: string, config: ProviderConfig): void;
-	on(event: string, handler: Handler): void;
-	registerCommand(name: string, definition: { description?: string }): void;
-	getCommands(): Array<{ name: string; source: string }>;
+/** A fake pi that also records provider registrations. */
+function makeSpyPi(): FakePi & {
 	registeredOverlays: Array<RegisteredOverlay>;
-	handlers: Record<string, Array<Handler>>;
-	commands: Record<string, { description?: string }>;
-}
-
-function makeSpyPi(): SpyPi {
+} {
 	const registeredOverlays: Array<RegisteredOverlay> = [];
-	const handlers: Record<string, Array<Handler>> = {};
-	const commands: Record<string, { description?: string }> = {};
-	return {
-		registeredOverlays,
-		handlers,
-		commands,
+	const pi = createFakePi({
 		// The extension calls the two-arg `registerProvider(name, config)`
 		// overload: a named stream overlay, not a replacement native provider.
-		registerProvider(name: string, config: ProviderConfig) {
-			registeredOverlays.push({ id: name, config });
+		registerProvider(
+			nameOrProvider: string | Provider,
+			config?: ProviderConfig,
+		) {
+			if (typeof nameOrProvider !== "string" || config === undefined) {
+				throw new Error("expected registerProvider(name, config)");
+			}
+			registeredOverlays.push({ id: nameOrProvider, config });
 		},
-		on(event: string, handler: Handler) {
-			handlers[event] ??= [];
-			handlers[event].push(handler);
-		},
-		registerCommand(name: string, definition: { description?: string }) {
-			commands[name] = definition;
-		},
-		getCommands() {
-			return Object.keys(commands).map((name) => ({
-				name,
-				source: "extension",
-			}));
-		},
-	};
+	});
+	return { ...pi, registeredOverlays };
+}
+
+async function startSession(spy: FakePi, ctx: ExtensionContext): Promise<void> {
+	for (const handler of spy.handlers.session_start) {
+		await handler({ type: "session_start", reason: "startup" }, ctx);
+	}
 }
 
 describe("extension wiring (Pi owns the OAuth lifecycle)", () => {
@@ -79,7 +71,7 @@ describe("extension wiring (Pi owns the OAuth lifecycle)", () => {
 		// browser flow, kept by leaving the built-in provider as the base) is
 		// available.
 		const spy = makeSpyPi();
-		await loadExtension(spy as unknown as ExtensionAPI);
+		await loadExtension(spy.api);
 
 		expect(spy.registeredOverlays).toHaveLength(1);
 		const overlay = spy.registeredOverlays[0];
@@ -98,10 +90,10 @@ describe("extension wiring (Pi owns the OAuth lifecycle)", () => {
 		// Billing injection now lives in the overlay's onPayload, so the
 		// before_provider_request hook is intentionally gone.
 		const spy = makeSpyPi();
-		await loadExtension(spy as unknown as ExtensionAPI);
+		await loadExtension(spy.api);
 
-		expect(spy.handlers.session_start?.length).toBeGreaterThan(0);
-		expect(spy.handlers.before_provider_request).toBeUndefined();
+		expect(spy.handlers.session_start.length).toBeGreaterThan(0);
+		expect(spy.handlers.before_provider_request).toEqual([]);
 		// pi >= 0.84.2: the internal rewind command powers automatic transcript
 		// refresh after "Edit and retry".
 		expect(spy.commands["claude-refusal-rewind"]).toMatchObject({
@@ -115,55 +107,44 @@ describe("extension wiring (Pi owns the OAuth lifecycle)", () => {
 		// OAuth token over ANTHROPIC_API_KEY, so any re-write is pointless and
 		// risks clobbering a fresher token rotated by another pi process.
 		const spy = makeSpyPi();
-		await loadExtension(spy as unknown as ExtensionAPI);
+		await loadExtension(spy.api);
 
-		let setCalled = false;
-		const ctx = {
+		// The fake context has no model registry: any access to it, and so to
+		// the credential storage behind it, throws and fails the test.
+		const ctx = fakeContext({
 			mode: "tui",
-			modelRegistry: {
-				authStorage: {
-					set: () => {
-						setCalled = true;
-					},
-				},
-			},
-			sessionManager: { getBranch: () => [] },
-			ui: { custom: async () => {} },
-		};
-		for (const handler of spy.handlers.session_start ?? []) {
-			await handler({ reason: "startup" }, ctx);
-		}
-		expect(setCalled).toBe(false);
+			sessionManager: SessionManager.inMemory(),
+			ui: fakeUI({}),
+		});
+		await startSession(spy, ctx);
 	});
 
 	it("reports a version fetch failure without opening a blocking custom UI", async () => {
 		delete process.env.ANTHROPIC_CLI_VERSION;
-		globalThis.fetch = (async () => {
+		globalThis.fetch = fakeFetch(async () => {
 			throw new Error("network down");
-		}) as typeof fetch;
+		});
 
 		const spy = makeSpyPi();
-		await loadExtension(spy as unknown as ExtensionAPI);
+		await loadExtension(spy.api);
 
 		const notifications: Array<{ message: string; kind: string }> = [];
 		let customCalled = false;
-		const ctx = {
+		const ctx = fakeContext({
 			mode: "tui",
-			sessionManager: { getBranch: () => [] },
-			ui: {
-				notify(message: string, kind: string) {
+			sessionManager: SessionManager.inMemory(),
+			ui: fakeUI({
+				notify(message, kind = "info") {
 					notifications.push({ message, kind });
 				},
-				async custom() {
+				custom() {
 					customCalled = true;
-					return new Promise(() => {});
+					return new Promise<never>(() => {});
 				},
-			},
-		};
+			}),
+		});
 
-		for (const handler of spy.handlers.session_start ?? []) {
-			await handler({ reason: "startup" }, ctx);
-		}
+		await startSession(spy, ctx);
 
 		expect(customCalled).toBe(false);
 		expect(notifications).toHaveLength(1);

@@ -2,14 +2,14 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Context, Provider } from "@earendil-works/pi-ai";
+import type { Context, JsonObject } from "@earendil-works/pi-ai";
 import { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type {
-	ExtensionAPI,
-	ProviderConfig,
-} from "@earendil-works/pi-coding-agent";
+import { Type } from "typebox";
 import type { DeviceIdentity } from "../src/device-id.ts";
 import { createClaudeAuthExtension } from "../src/index.ts";
+import { fakeFetch } from "./helpers/fake-fetch.ts";
+import { createRuntimePi } from "./helpers/fake-pi.ts";
+import { parseJson } from "./helpers/shape.ts";
 
 // A fixed identity keeps the request shape independent of whether the machine
 // running the tests has Claude Code installed or signed in.
@@ -38,20 +38,28 @@ interface CapturedRequest {
 
 const originalFetch = globalThis.fetch;
 
+/** Record what reached the transport: URL, body text and headers. */
+async function capture(
+	input: string | URL | Request,
+	init?: RequestInit,
+): Promise<CapturedRequest> {
+	// A Request carries its own body and headers; a URL or string uses init's.
+	const request = typeof input === "object" && "method" in input ? input : null;
+	return {
+		url: String(input),
+		body:
+			typeof init?.body === "string"
+				? init.body
+				: request
+					? await request.clone().text()
+					: "",
+		headers: new Headers(request ? request.headers : init?.headers),
+	};
+}
+
 function stubFetch(captured: Array<CapturedRequest>): typeof fetch {
-	return (async (input: unknown, init?: RequestInit) => {
-		captured.push({
-			url: String(input),
-			body:
-				typeof init?.body === "string"
-					? init.body
-					: input instanceof Request
-						? await input.clone().text()
-						: "",
-			headers: new Headers(
-				input instanceof Request ? input.headers : init?.headers,
-			),
-		});
+	return fakeFetch(async (input, init) => {
+		captured.push(await capture(input, init));
 		return new Response(
 			JSON.stringify({
 				type: "error",
@@ -59,28 +67,19 @@ function stubFetch(captured: Array<CapturedRequest>): typeof fetch {
 			}),
 			{ status: 500, headers: { "content-type": "application/json" } },
 		);
-	}) as typeof fetch;
+	});
+}
+
+function sseEvent(type: string, fields: JsonObject = {}): string {
+	return `event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
 }
 
 /** A transport that answers every request with a short successful stream. */
 function successfulSseFetch(captured: Array<CapturedRequest>): typeof fetch {
-	const event = (type: string, fields: Record<string, unknown> = {}) =>
-		`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
-	return (async (input: unknown, init?: RequestInit) => {
-		captured.push({
-			url: String(input),
-			body:
-				typeof init?.body === "string"
-					? init.body
-					: input instanceof Request
-						? await input.clone().text()
-						: "",
-			headers: new Headers(
-				input instanceof Request ? input.headers : init?.headers,
-			),
-		});
+	return fakeFetch(async (input, init) => {
+		captured.push(await capture(input, init));
 		const body =
-			event("message_start", {
+			sseEvent("message_start", {
 				message: {
 					id: `msg_fixture_${captured.length}`,
 					type: "message",
@@ -92,25 +91,38 @@ function successfulSseFetch(captured: Array<CapturedRequest>): typeof fetch {
 					usage: { input_tokens: 10, output_tokens: 0 },
 				},
 			}) +
-			event("content_block_start", {
+			sseEvent("content_block_start", {
 				index: 0,
 				content_block: { type: "text", text: "" },
 			}) +
-			event("content_block_delta", {
+			sseEvent("content_block_delta", {
 				index: 0,
 				delta: { type: "text_delta", text: "OK" },
 			}) +
-			event("content_block_stop", { index: 0 }) +
-			event("message_delta", {
+			sseEvent("content_block_stop", { index: 0 }) +
+			sseEvent("message_delta", {
 				delta: { stop_reason: "end_turn", stop_sequence: null },
 				usage: { output_tokens: 1 },
 			}) +
-			event("message_stop");
+			sseEvent("message_stop");
 		return new Response(body, {
 			status: 200,
 			headers: { "content-type": "text/event-stream" },
 		});
-	}) as typeof fetch;
+	});
+}
+
+function helloContext(): Context {
+	return {
+		messages: [
+			{
+				role: "user",
+				content: [{ type: "text", text: "hello" }],
+				timestamp: 1,
+			},
+		],
+		systemPrompt: "You are a helpful assistant.",
+	};
 }
 
 describe("request behavior under the registered overlay", () => {
@@ -134,23 +146,7 @@ describe("request behavior under the registered overlay", () => {
 			allowModelNetwork: false,
 			refreshOnCreate: false,
 		});
-		await loadExtension({
-			registerProvider(
-				nameOrProvider: string | Provider,
-				config?: ProviderConfig,
-			) {
-				if (typeof nameOrProvider === "string") {
-					runtime.registerProvider(nameOrProvider, config as never);
-				} else {
-					runtime.registerNativeProvider(nameOrProvider);
-				}
-			},
-			on() {},
-			registerCommand() {},
-			getCommands() {
-				return [];
-			},
-		} as unknown as ExtensionAPI);
+		await loadExtension(createRuntimePi(runtime).api);
 	});
 
 	afterEach(() => {
@@ -159,18 +155,6 @@ describe("request behavior under the registered overlay", () => {
 		delete process.env.PI_CODING_AGENT_DIR;
 		delete process.env.ANTHROPIC_CLI_VERSION;
 	});
-
-	function context(): Context {
-		return {
-			messages: [
-				{
-					role: "user",
-					content: [{ type: "text", text: "hello" }],
-				},
-			],
-			systemPrompt: "You are a helpful assistant.",
-		} as Context;
-	}
 
 	async function captureRequest(
 		apiKey: string,
@@ -182,7 +166,7 @@ describe("request behavior under the registered overlay", () => {
 		if (!model) {
 			throw new Error("static anthropic model missing");
 		}
-		const stream = runtime.streamSimple(model, context(), {
+		const stream = runtime.streamSimple(model, helloContext(), {
 			apiKey,
 			sessionId,
 			maxRetries: 0,
@@ -219,12 +203,18 @@ describe("request behavior under the registered overlay", () => {
 		const bodyPromptId = request.body.match(
 			/cc_prompt_id=([0-9a-f-]{36});/,
 		)?.[1];
+		if (bodyPromptId === undefined) {
+			throw new Error("the billing block carries no cc_prompt_id");
+		}
 		expect(request.headers.get("x-claude-code-prompt-id")).toBe(bodyPromptId);
 		expect(request.headers.get("x-claude-code-request-class")).toBe("main");
 		// metadata.user_id carries the injected identity (the ~/.claude.json
 		// mapping is covered by the device-id unit tests), and the session id
 		// matches the transport session header.
-		const metadata = JSON.parse(request.body).metadata as { user_id: string };
+		const { metadata } = parseJson(
+			Type.Object({ metadata: Type.Object({ user_id: Type.String() }) }),
+			request.body,
+		);
 		expect(JSON.parse(metadata.user_id)).toMatchObject({
 			device_id: FIXTURE_IDENTITY.deviceId,
 			account_uuid: FIXTURE_IDENTITY.accountUuid,
@@ -277,11 +267,18 @@ describe("request behavior under the registered overlay", () => {
 
 		expect(captured).toHaveLength(3);
 		captured.forEach((request, index) => {
-			const body = JSON.parse(request.body) as {
-				system?: Array<{ text?: string }>;
-				messages: Array<unknown>;
-				thread?: { type?: string };
-			};
+			const body = parseJson(
+				Type.Object({
+					system: Type.Optional(
+						Type.Array(Type.Object({ text: Type.Optional(Type.String()) })),
+					),
+					messages: Type.Array(Type.Unknown()),
+					thread: Type.Optional(
+						Type.Object({ type: Type.Optional(Type.String()) }),
+					),
+				}),
+				request.body,
+			);
 			expect(body.thread?.type).not.toBe("continue");
 			expect(body.system?.[0]?.text ?? "").toMatch(
 				/^x-anthropic-billing-header: cc_version=.*; cch=[0-9a-f]{5};/u,
