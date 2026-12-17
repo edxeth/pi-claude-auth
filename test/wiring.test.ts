@@ -19,10 +19,7 @@ interface RegisteredOverlay {
 interface SpyPi {
 	registerProvider(name: string, config: ProviderConfig): void;
 	on(event: string, handler: Handler): void;
-	registerCommand(
-		name: string,
-		definition: { description?: string },
-	): void;
+	registerCommand(name: string, definition: { description?: string }): void;
 	getCommands(): { name: string; source: string }[];
 	registeredOverlays: RegisteredOverlay[];
 	handlers: Record<string, Handler[]>;

@@ -102,9 +102,7 @@ function parseVersion(version: string): [number, number, number] | null {
 	// anything else non-numeric are unknown quantities: fail closed instead of
 	// guessing whether command dispatch exists.
 	const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(version);
-	return match
-		? [Number(match[1]), Number(match[2]), Number(match[3])]
-		: null;
+	return match ? [Number(match[1]), Number(match[2]), Number(match[3])] : null;
 }
 
 /**

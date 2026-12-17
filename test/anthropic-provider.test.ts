@@ -24,8 +24,7 @@ const MODEL = {
  * Minimal provider that records delegated calls. Only `id`/`stream`/`streamSimple`
  * matter for the overlay, so the rest of the Provider shape is stubbed out.
  */
-function recordingAnthropicProvider():
-	Provider & { calls: RecordedCall[] } {
+function recordingAnthropicProvider(): Provider & { calls: RecordedCall[] } {
 	const calls: RecordedCall[] = [];
 	return {
 		id: "anthropic",
@@ -42,7 +41,9 @@ function recordingAnthropicProvider():
 	} as unknown as Provider & { calls: RecordedCall[] };
 }
 
-function overlayOver(fake: Provider & { calls: RecordedCall[] }): AnthropicStreamOverlay {
+function overlayOver(
+	fake: Provider & { calls: RecordedCall[] },
+): AnthropicStreamOverlay {
 	return createAnthropicStreamOverlay(fake);
 }
 
@@ -96,10 +97,14 @@ describe("createAnthropicStreamOverlay", () => {
 		const fake = recordingAnthropicProvider();
 		const overlay = overlayOver(fake);
 
-		overlay.streamSimple(MODEL, {} as never, {
-			apiKey: "sk-ant-oat-xyz",
-			reasoning: "high",
-		} as never);
+		overlay.streamSimple(
+			MODEL,
+			{} as never,
+			{
+				apiKey: "sk-ant-oat-xyz",
+				reasoning: "high",
+			} as never,
+		);
 
 		expect(fake.calls).toHaveLength(1);
 		expect(fake.calls[0].method).toBe("streamSimple");
@@ -116,11 +121,15 @@ describe("createAnthropicStreamOverlay", () => {
 		const fake = recordingAnthropicProvider();
 		const overlay = overlayOver(fake);
 
-		overlay.streamSimple(MODEL, {} as never, {
-			apiKey: "sk-ant-api03-realapikey",
-			thinkingEnabled: true,
-			thinkingBudgetTokens: 2048,
-		} as never);
+		overlay.streamSimple(
+			MODEL,
+			{} as never,
+			{
+				apiKey: "sk-ant-api03-realapikey",
+				thinkingEnabled: true,
+				thinkingBudgetTokens: 2048,
+			} as never,
+		);
 
 		expect(fake.calls).toHaveLength(1);
 		// The api-shaped entry point keeps the caller's thinking options
@@ -135,10 +144,14 @@ describe("createAnthropicStreamOverlay", () => {
 		const fake = recordingAnthropicProvider();
 		const overlay = overlayOver(fake);
 
-		overlay.streamSimple(MODEL, {} as never, {
-			apiKey: "sk-ant-oat-xyz",
-			effort: "high",
-		} as never);
+		overlay.streamSimple(
+			MODEL,
+			{} as never,
+			{
+				apiKey: "sk-ant-oat-xyz",
+				effort: "high",
+			} as never,
+		);
 
 		expect(fake.calls).toHaveLength(1);
 		expect(fake.calls[0].method).toBe("stream");
@@ -160,10 +173,14 @@ describe("createAnthropicStreamOverlay", () => {
 			return { ...(payload as object), priorRan: true };
 		};
 
-		overlay.streamSimple(MODEL, {} as never, {
-			apiKey: "sk-ant-oat-xyz",
-			onPayload: priorTransform,
-		} as never);
+		overlay.streamSimple(
+			MODEL,
+			{} as never,
+			{
+				apiKey: "sk-ant-oat-xyz",
+				onPayload: priorTransform,
+			} as never,
+		);
 		const merged = fake.calls[0].options as {
 			onPayload: (p: unknown, m: unknown) => Promise<unknown>;
 		};
@@ -195,10 +212,14 @@ describe("createAnthropicStreamOverlay", () => {
 		const fake = recordingAnthropicProvider();
 		const overlay = overlayOver(fake);
 
-		overlay.streamSimple(MODEL, {} as never, {
-			apiKey: "sk-ant-oat-xyz",
-			cacheRetention: "short",
-		} as never);
+		overlay.streamSimple(
+			MODEL,
+			{} as never,
+			{
+				apiKey: "sk-ant-oat-xyz",
+				cacheRetention: "short",
+			} as never,
+		);
 
 		const merged = fake.calls[0].options as Record<string, unknown>;
 		expect(merged.cacheRetention).toBe("long");
@@ -209,10 +230,14 @@ describe("createAnthropicStreamOverlay", () => {
 		const fake = recordingAnthropicProvider();
 		const overlay = overlayOver(fake);
 
-		overlay.streamSimple(MODEL, {} as never, {
-			apiKey: "sk-ant-oat-xyz",
-			cacheRetention: "short",
-		} as never);
+		overlay.streamSimple(
+			MODEL,
+			{} as never,
+			{
+				apiKey: "sk-ant-oat-xyz",
+				cacheRetention: "short",
+			} as never,
+		);
 
 		const merged = fake.calls[0].options as Record<string, unknown>;
 		expect(merged.cacheRetention).toBe("short");

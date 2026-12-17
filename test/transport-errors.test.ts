@@ -4,11 +4,20 @@ import { normalizeTransportError } from "../src/transport-errors.ts";
 
 function failed(errorMessage: string): AssistantMessage {
 	return {
-		role: "assistant", provider: "anthropic", api: "anthropic-messages",
-		model: "claude-sonnet-4-5", stopReason: "error", errorMessage, timestamp: 1,
+		role: "assistant",
+		provider: "anthropic",
+		api: "anthropic-messages",
+		model: "claude-sonnet-4-5",
+		stopReason: "error",
+		errorMessage,
+		timestamp: 1,
 		content: [{ type: "text", text: "Partial output" }],
 		usage: {
-			input: 10, output: 1, cacheRead: 0, cacheWrite: 0, totalTokens: 11,
+			input: 10,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 11,
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 		},
 	};
@@ -23,21 +32,34 @@ test.each([
 	"read ECONNRESET",
 	"unexpected EOF",
 ])("normalizes only the diagnostic for transport failure: %s", (text) => {
-	for (const original of [text, JSON.stringify({ type: "error", error: { type: "api_error", message: text } })]) {
+	for (const original of [
+		text,
+		JSON.stringify({
+			type: "error",
+			error: { type: "api_error", message: text },
+		}),
+	]) {
 		const message = failed(original);
 		const before = structuredClone(message);
 		const result = normalizeTransportError({ type: "message_end", message });
-		expect(result?.message).toEqual({ ...before, errorMessage: `connection error: ${original}` });
+		expect(result?.message).toEqual({
+			...before,
+			errorMessage: `connection error: ${original}`,
+		});
 		expect(message).toEqual(before);
 		expect(result?.message?.content).toBe(message.content);
 	}
 });
 
 test("normalization is idempotent and preserves the raw JSON diagnostic", () => {
-	const message = failed('{"type":"error","error":{"type":"api_error","message":"unexpected EOF"}}');
+	const message = failed(
+		'{"type":"error","error":{"type":"api_error","message":"unexpected EOF"}}',
+	);
 	const result = normalizeTransportError({ type: "message_end", message });
 	if (!result?.message) throw new Error("Transport failure was not normalized");
-	expect(normalizeTransportError({ type: "message_end", message: result.message })).toBeUndefined();
+	expect(
+		normalizeTransportError({ type: "message_end", message: result.message }),
+	).toBeUndefined();
 });
 
 test.each([
@@ -67,7 +89,9 @@ test.each([
 	"null",
 	'["unexpected EOF"]',
 ])("leaves unrelated, permanent or malformed errors unchanged: %s", (error) => {
-	expect(normalizeTransportError({ type: "message_end", message: failed(error) })).toBeUndefined();
+	expect(
+		normalizeTransportError({ type: "message_end", message: failed(error) }),
+	).toBeUndefined();
 });
 
 test("does not change other providers, APIs, successful responses or cancellation", () => {
@@ -85,19 +109,33 @@ test("does not change other providers, APIs, successful responses or cancellatio
 		missingError,
 	];
 	for (const message of messages)
-		expect(normalizeTransportError({ type: "message_end", message })).toBeUndefined();
+		expect(
+			normalizeTransportError({ type: "message_end", message }),
+		).toBeUndefined();
 });
 
 test("does not treat user content or tool failures as model transport failures", () => {
-	expect(normalizeTransportError({
-		type: "message_end",
-		message: { role: "user", content: "connection reset by peer", timestamp: 1 },
-	})).toBeUndefined();
-	expect(normalizeTransportError({
-		type: "message_end",
-		message: {
-			role: "toolResult", toolCallId: "call_fixture", toolName: "bash",
-			content: [{ type: "text", text: "unexpected EOF" }], isError: true, timestamp: 1,
-		},
-	})).toBeUndefined();
+	expect(
+		normalizeTransportError({
+			type: "message_end",
+			message: {
+				role: "user",
+				content: "connection reset by peer",
+				timestamp: 1,
+			},
+		}),
+	).toBeUndefined();
+	expect(
+		normalizeTransportError({
+			type: "message_end",
+			message: {
+				role: "toolResult",
+				toolCallId: "call_fixture",
+				toolName: "bash",
+				content: [{ type: "text", text: "unexpected EOF" }],
+				isError: true,
+				timestamp: 1,
+			},
+		}),
+	).toBeUndefined();
 });

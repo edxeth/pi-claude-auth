@@ -13,7 +13,7 @@ Pi handles the login itself. This extension adds the two headers Pi does not sen
 > Join our Discord community to meet other people exploring the latest models, tools, workflows, and ideas: **https://discord.gg/whhrDtCrSS**
 >
 > We talk about what’s new, what’s useful, and what’s actually worth paying attention to in AI.  
-> *And if you want more than conversation,* members also get access to **heavily discounted AI products and services** — including deals on tools like **ChatGPT Plus** and more for just a few dollars.
+> _And if you want more than conversation,_ members also get access to **heavily discounted AI products and services** — including deals on tools like **ChatGPT Plus** and more for just a few dollars.
 
 ## Install
 
@@ -129,14 +129,14 @@ execute.
 
 ## Environment variables
 
-| Variable | Use |
-| --- | --- |
-| `ANTHROPIC_CLI_VERSION` | Override the Claude Code version. Must be valid semver, or the extension ignores it and uses the resolved version. |
-| `CLAUDE_CODE_ENTRYPOINT` | Override the entrypoint name sent in the billing header and user-agent. |
-| `ANTHROPIC_USER_AGENT` | Override the whole user-agent string. |
-| `PI_CLAUDE_AUTH_DEBUG` | Set `1` to write diagnostics to `~/.pi/agent/pi-claude-auth-debug.log`. The log redacts secrets. |
-| `PI_CLAUDE_AUTH_REFUSAL_MODE` | Refusal policy for the Fable 5 and Opus 5 families: `ask` (default) or `auto`. |
-| `ENABLE_PROMPT_CACHING_1H` | Set `1`, `true`, `yes`, or `on` to use Claude Code's one-hour prompt-cache TTL for subscription requests. This overrides short retention. Pi's equivalent process-wide setting is `PI_CACHE_RETENTION=long`. |
+| Variable                      | Use                                                                                                                                                                                                          |
+| ----------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `ANTHROPIC_CLI_VERSION`       | Override the Claude Code version. Must be valid semver, or the extension ignores it and uses the resolved version.                                                                                           |
+| `CLAUDE_CODE_ENTRYPOINT`      | Override the entrypoint name sent in the billing header and user-agent.                                                                                                                                      |
+| `ANTHROPIC_USER_AGENT`        | Override the whole user-agent string.                                                                                                                                                                        |
+| `PI_CLAUDE_AUTH_DEBUG`        | Set `1` to write diagnostics to `~/.pi/agent/pi-claude-auth-debug.log`. The log redacts secrets.                                                                                                             |
+| `PI_CLAUDE_AUTH_REFUSAL_MODE` | Refusal policy for the Fable 5 and Opus 5 families: `ask` (default) or `auto`.                                                                                                                               |
+| `ENABLE_PROMPT_CACHING_1H`    | Set `1`, `true`, `yes`, or `on` to use Claude Code's one-hour prompt-cache TTL for subscription requests. This overrides short retention. Pi's equivalent process-wide setting is `PI_CACHE_RETENTION=long`. |
 
 ## Credits
 

@@ -78,7 +78,9 @@ export default function refusalSimulator(pi: ExtensionAPI): void {
 				fauxThinking(
 					"First inspect the baseline configuration and preserve what is already known.",
 				),
-				fauxText("I found an earlier lead. I will read the baseline before continuing."),
+				fauxText(
+					"I found an earlier lead. I will read the baseline before continuing.",
+				),
 				fauxToolCall(
 					"refusal_sim_read",
 					{ path: "baseline.txt" },

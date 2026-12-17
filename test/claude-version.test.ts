@@ -213,7 +213,11 @@ describe("initializeClaudeCodeVersion", () => {
 					if (legacyState === "valid")
 						withLegacyCache(
 							dir,
-							JSON.stringify({ version: "5.5.5", fetchedAt: Date.now(), source: "npm" }),
+							JSON.stringify({
+								version: "5.5.5",
+								fetchedAt: Date.now(),
+								source: "npm",
+							}),
 						);
 					if (legacyState === "invalid") withLegacyCache(dir, "{not json");
 					if (newState === "valid") withCache(dir, "7.7.7");
@@ -236,7 +240,8 @@ describe("initializeClaudeCodeVersion", () => {
 					const expected =
 						mode === "env"
 							? "3.3.3"
-							: (cached ?? (mode === "offline" ? FALLBACK_CC_VERSION : "9.9.9"));
+							: (cached ??
+								(mode === "offline" ? FALLBACK_CC_VERSION : "9.9.9"));
 					const expectedStored = mode === "offline" ? cached : expected;
 
 					const res = await initializeClaudeCodeVersion();
@@ -252,7 +257,11 @@ describe("initializeClaudeCodeVersion", () => {
 			process.env.PI_OFFLINE = "1";
 			withLegacyCache(
 				dir,
-				JSON.stringify({ version: "5.5.5", fetchedAt: Date.now(), source: "npm" }),
+				JSON.stringify({
+					version: "5.5.5",
+					fetchedAt: Date.now(),
+					source: "npm",
+				}),
 			);
 			chmodSync(dir, 0o555);
 			try {
@@ -298,8 +307,8 @@ describe("signing overrides", () => {
 		setDiscoveredCliVersion("1.0.0");
 		delete process.env.ANTHROPIC_CLI_VERSION;
 		delete process.env.ANTHROPIC_USER_AGENT;
-	expect(buildUserAgent()).toBe("claude-cli/1.0.0 (external, sdk-cli)");
-	process.env.ANTHROPIC_USER_AGENT = "custom-agent/1";
-	expect(buildUserAgent()).toBe("custom-agent/1");
+		expect(buildUserAgent()).toBe("claude-cli/1.0.0 (external, sdk-cli)");
+		process.env.ANTHROPIC_USER_AGENT = "custom-agent/1";
+		expect(buildUserAgent()).toBe("custom-agent/1");
 	});
 });

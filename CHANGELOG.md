@@ -23,6 +23,7 @@
 ### Fixed
 
 #### Mid-reply model switches now offer the refusal menu
+
 Refs: `013c712`
 
 Fixed Fable 5 and Opus 5 turns that ended with `Anthropic performed an unsupported mid-output model fallback` and no way to recover. This happens when Anthropic's safety classifier declines a reply that has already started and a fallback model was requested, for example by a proxy such as CLIProxyAPI in cloak mode. Pi rejects the model switch and ends the turn.
@@ -38,6 +39,7 @@ That error now opens the same menu as other classifier refusals, titled, for exa
 ### Added
 
 #### Full first-party request fingerprint
+
 Refs: `9ab188b`
 
 OAuth requests to api.anthropic.com now include everything real Claude Code 2.1.295 sends:

@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { injectBillingHeader } from "../src/transforms.ts";
 
-const LEGACY_IDENTITY = "You are Claude Code, Anthropic's official CLI for Claude.";
+const LEGACY_IDENTITY =
+	"You are Claude Code, Anthropic's official CLI for Claude.";
 const AGENT_SDK_IDENTITY =
 	"You are a Claude agent, built on Anthropic's Claude Agent SDK.";
 const BILLING_PREFIX = "x-anthropic-billing-header";
@@ -105,11 +106,11 @@ describe("injectBillingHeader", () => {
 				claudePayload({
 					messages: [
 						{ role: "user", content: [{ type: "text", text: "Say hello." }] },
-					{ role: "assistant", content: [{ type: "text", text: "Hi." }] },
-					{
-						role: "user",
-						content: [{ type: "tool_result", tool_use_id: "t1" }],
-					},
+						{ role: "assistant", content: [{ type: "text", text: "Hi." }] },
+						{
+							role: "user",
+							content: [{ type: "tool_result", tool_use_id: "t1" }],
+						},
 					],
 				}),
 				ctx,
@@ -118,10 +119,10 @@ describe("injectBillingHeader", () => {
 			const second = injectBillingHeader(
 				claudePayload({
 					messages: [
-					{ role: "user", content: [{ type: "text", text: "Say hello." }] },
-					{ role: "assistant", content: [{ type: "text", text: "Hi." }] },
-					{ role: "user", content: [{ type: "text", text: "Now goodbye." }] },
-				],
+						{ role: "user", content: [{ type: "text", text: "Say hello." }] },
+						{ role: "assistant", content: [{ type: "text", text: "Hi." }] },
+						{ role: "user", content: [{ type: "text", text: "Now goodbye." }] },
+					],
 				}),
 				ctx,
 			) as { system: { text: string }[] };
@@ -241,7 +242,7 @@ describe("injectBillingHeader", () => {
 					device_id: "ab".repeat(32),
 					account_uuid: "",
 					session_id: "sess-1",
-			}),
+				}),
 			);
 		});
 

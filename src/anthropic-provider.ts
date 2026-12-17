@@ -166,9 +166,7 @@ export function createAnthropicStreamOverlay(
 	device: DeviceIdentity | null = null,
 ): AnthropicStreamOverlay {
 	if (base.id !== "anthropic")
-		throw new Error(
-			`pi-claude-auth cannot overlay provider "${base.id}"`,
-		);
+		throw new Error(`pi-claude-auth cannot overlay provider "${base.id}"`);
 	// The options bag passes through opaquely: the composer collapsed the two
 	// entry points into one handler, so neither pi-ai parameter type fits both.
 	type StreamDelegate = (

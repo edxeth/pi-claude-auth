@@ -10,7 +10,7 @@ describe("xxHash64", () => {
 		expect(xxHash64(encoder.encode("")).toString(16)).toBe("ef46db3751d8e999");
 	});
 
-	it("matches the \"hello\" vector", () => {
+	it('matches the "hello" vector', () => {
 		expect(xxHash64(encoder.encode("hello")).toString(16)).toBe(
 			"26c7827d889f6da3",
 		);
@@ -86,7 +86,11 @@ describe("patchClaudeCodeCch", () => {
 	it("throws when the billing system block is missing", () => {
 		expect(() =>
 			patchClaudeCodeCch(
-				JSON.stringify({ model: "claude-haiku-4-5", max_tokens: 1, messages: [] }),
+				JSON.stringify({
+					model: "claude-haiku-4-5",
+					max_tokens: 1,
+					messages: [],
+				}),
 			),
 		).toThrow();
 	});
@@ -123,7 +127,9 @@ describe("billing -> cch end-to-end pipeline", () => {
 		expect(injected).toBeDefined();
 		expect(injected.system[0].text).toContain("cch=00000");
 
-		const patched = JSON.parse(patchClaudeCodeCch(JSON.stringify(injected))) as {
+		const patched = JSON.parse(
+			patchClaudeCodeCch(JSON.stringify(injected)),
+		) as {
 			system: { text: string }[];
 		};
 		// The digest now sits mid-block: prompt/turn fields follow cch.

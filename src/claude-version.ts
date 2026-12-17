@@ -113,13 +113,23 @@ function prepareStatePath(): string {
 	return path;
 }
 
-async function writeCachedVersion(version: string, source: CachedVersionSource) {
+async function writeCachedVersion(
+	version: string,
+	source: CachedVersionSource,
+) {
 	const path = prepareStatePath();
-	const tmp = join(dirname(path), `.${STATE_FILE}.tmp-${process.pid}-${Date.now()}`);
-	await writeFile(tmp, serializeState({ version, source, updatedAt: Date.now() }), {
-		encoding: "utf-8",
-		mode: 0o600,
-	});
+	const tmp = join(
+		dirname(path),
+		`.${STATE_FILE}.tmp-${process.pid}-${Date.now()}`,
+	);
+	await writeFile(
+		tmp,
+		serializeState({ version, source, updatedAt: Date.now() }),
+		{
+			encoding: "utf-8",
+			mode: 0o600,
+		},
+	);
 	if (process.platform !== "win32") chmodSync(tmp, 0o600);
 	await rename(tmp, path);
 }

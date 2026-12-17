@@ -130,9 +130,7 @@ export function injectBillingHeader(
 		{
 			type: "text",
 			text: AGENT_SDK_IDENTITY,
-			...(identityCacheControl
-				? { cache_control: identityCacheControl }
-				: {}),
+			...(identityCacheControl ? { cache_control: identityCacheControl } : {}),
 		},
 	];
 
@@ -146,16 +144,11 @@ export function injectBillingHeader(
 			const prefixBlock = {
 				type: "text",
 				text: prefix,
-				...(prefixCacheControl
-					? { cache_control: prefixCacheControl }
-					: {}),
+				...(prefixCacheControl ? { cache_control: prefixCacheControl } : {}),
 			};
 			const content = firstUser.content;
 			if (typeof content === "string") {
-				firstUser.content = [
-					prefixBlock,
-					{ type: "text", text: content },
-				];
+				firstUser.content = [prefixBlock, { type: "text", text: content }];
 			} else if (Array.isArray(content)) {
 				content.unshift(prefixBlock);
 			}

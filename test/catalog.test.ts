@@ -33,7 +33,8 @@ const STATIC_MODEL_ID = (() => {
 	const id = builtinProviders()
 		.find((provider) => provider.id === "anthropic")
 		?.getModels()[0]?.id;
-	if (!id) throw new Error("pi-ai's built-in anthropic provider lists no models");
+	if (!id)
+		throw new Error("pi-ai's built-in anthropic provider lists no models");
 	return id;
 })();
 

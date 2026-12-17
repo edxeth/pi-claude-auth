@@ -121,7 +121,10 @@ export function createClaudeAuthExtension(
 		// (api string + function) and satisfies ProviderConfig.
 		pi.registerProvider(
 			PROVIDER_ID,
-			createAnthropicStreamOverlay(anthropic, deviceIdentity) as unknown as ProviderConfig,
+			createAnthropicStreamOverlay(
+				anthropic,
+				deviceIdentity,
+			) as unknown as ProviderConfig,
 		);
 
 		pi.on("message_end", normalizeTransportError);

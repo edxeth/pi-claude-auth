@@ -40,11 +40,11 @@ function rotateLeft(value: bigint, bits: bigint): bigint {
 
 function readUint32LE(bytes: Uint8Array, offset: number): bigint {
 	return BigInt(
-		((bytes[offset] |
+		(bytes[offset] |
 			(bytes[offset + 1] << 8) |
 			(bytes[offset + 2] << 16) |
 			(bytes[offset + 3] << 24)) >>>
-			0),
+			0,
 	);
 }
 
@@ -151,7 +151,9 @@ export function patchClaudeCodeCch(serializedBody: string): string {
 	}
 	const billingText = body.system[0].text;
 	if (!billingText.startsWith("x-anthropic-billing-header: ")) {
-		throw new Error("pi-claude-auth OAuth request has an invalid billing block");
+		throw new Error(
+			"pi-claude-auth OAuth request has an invalid billing block",
+		);
 	}
 	if (!billingText.includes(CCH_PLACEHOLDER)) {
 		// Already-resolved bodies are passed through untouched. The check is not

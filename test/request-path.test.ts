@@ -82,13 +82,24 @@ function successfulSseFetch(captured: CapturedRequest[]): typeof fetch {
 		const body =
 			event("message_start", {
 				message: {
-					id: `msg_fixture_${captured.length}`, type: "message", role: "assistant",
-					model: "claude-haiku-4-5", content: [], stop_reason: null,
-					stop_sequence: null, usage: { input_tokens: 10, output_tokens: 0 },
+					id: `msg_fixture_${captured.length}`,
+					type: "message",
+					role: "assistant",
+					model: "claude-haiku-4-5",
+					content: [],
+					stop_reason: null,
+					stop_sequence: null,
+					usage: { input_tokens: 10, output_tokens: 0 },
 				},
 			}) +
-			event("content_block_start", { index: 0, content_block: { type: "text", text: "" } }) +
-			event("content_block_delta", { index: 0, delta: { type: "text_delta", text: "OK" } }) +
+			event("content_block_start", {
+				index: 0,
+				content_block: { type: "text", text: "" },
+			}) +
+			event("content_block_delta", {
+				index: 0,
+				delta: { type: "text_delta", text: "OK" },
+			}) +
 			event("content_block_stop", { index: 0 }) +
 			event("message_delta", {
 				delta: { stop_reason: "end_turn", stop_sequence: null },
@@ -123,25 +134,23 @@ describe("request behavior under the registered overlay", () => {
 			allowModelNetwork: false,
 			refreshOnCreate: false,
 		});
-		await loadExtension(
-			{
-				registerProvider(
-					nameOrProvider: string | Provider,
-					config?: ProviderConfig,
-				) {
-					if (typeof nameOrProvider === "string") {
-						runtime.registerProvider(nameOrProvider, config as never);
-					} else {
-						runtime.registerNativeProvider(nameOrProvider as never);
-					}
-				},
-				on() {},
-				registerCommand() {},
-				getCommands() {
-					return [];
-				},
-			} as unknown as ExtensionAPI,
-		);
+		await loadExtension({
+			registerProvider(
+				nameOrProvider: string | Provider,
+				config?: ProviderConfig,
+			) {
+				if (typeof nameOrProvider === "string") {
+					runtime.registerProvider(nameOrProvider, config as never);
+				} else {
+					runtime.registerNativeProvider(nameOrProvider as never);
+				}
+			},
+			on() {},
+			registerCommand() {},
+			getCommands() {
+				return [];
+			},
+		} as unknown as ExtensionAPI);
 	});
 
 	afterEach(() => {
@@ -167,9 +176,9 @@ describe("request behavior under the registered overlay", () => {
 		apiKey: string,
 		sessionId = "req-path-session",
 	): Promise<CapturedRequest> {
-		const model = runtime.getModels("anthropic").find(
-			(entry) => entry.id === "claude-haiku-4-5",
-		);
+		const model = runtime
+			.getModels("anthropic")
+			.find((entry) => entry.id === "claude-haiku-4-5");
 		if (!model) throw new Error("static anthropic model missing");
 		const stream = runtime.streamSimple(model, context(), {
 			apiKey,
@@ -203,7 +212,9 @@ describe("request behavior under the registered overlay", () => {
 			/cc_prompt_id=[0-9a-f-]{36}; cc_turn_origin=sdk; cc_prompt_index=0; cc_turn_index=1;/u,
 		);
 		// The transport header mirrors the billing block's prompt id.
-		const bodyPromptId = request.body.match(/cc_prompt_id=([0-9a-f-]{36});/)?.[1];
+		const bodyPromptId = request.body.match(
+			/cc_prompt_id=([0-9a-f-]{36});/,
+		)?.[1];
 		expect(request.headers.get("x-claude-code-prompt-id")).toBe(bodyPromptId);
 		expect(request.headers.get("x-claude-code-request-class")).toBe("main");
 		// metadata.user_id carries the injected identity (the ~/.claude.json
@@ -227,19 +238,27 @@ describe("request behavior under the registered overlay", () => {
 	// in system[0].
 	it("keeps the billing block and full history on every OAuth request of a threaded session", async () => {
 		globalThis.fetch = successfulSseFetch(captured);
-		const model = runtime.getModels("anthropic").find(
-			(entry) => entry.id === "claude-haiku-4-5",
-		);
+		const model = runtime
+			.getModels("anthropic")
+			.find((entry) => entry.id === "claude-haiku-4-5");
 		if (!model) throw new Error("static anthropic model missing");
 		const messages: Context["messages"] = [
-			{ role: "user", content: [{ type: "text", text: "hello" }], timestamp: 1 },
+			{
+				role: "user",
+				content: [{ type: "text", text: "hello" }],
+				timestamp: 1,
+			},
 		];
 		for (let turn = 0; turn < 3; turn++) {
 			const reply = await runtime
 				.streamSimple(
 					model,
 					{ systemPrompt: "You are a helpful assistant.", messages } as Context,
-					{ apiKey: OAUTH_TOKEN, sessionId: "req-path-threads", maxRetries: 0 } as never,
+					{
+						apiKey: OAUTH_TOKEN,
+						sessionId: "req-path-threads",
+						maxRetries: 0,
+					} as never,
 				)
 				.result();
 			expect(reply.stopReason).toBe("stop");

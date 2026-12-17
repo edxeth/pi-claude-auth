@@ -178,19 +178,21 @@ function createHarness(options: HarnessOptions = {}) {
 		sendMessage(message: unknown, sendOptions: unknown) {
 			sentMessages.push({ message, options: sendOptions });
 		},
-		sendUserMessage(text: string, sendOptions?: { expandPromptTemplates?: boolean }) {
+		sendUserMessage(
+			text: string,
+			sendOptions?: { expandPromptTemplates?: boolean },
+		) {
 			sentUserMessages.push({ text, options: sendOptions });
 			// Mirror AgentSession.prompt(): commands dispatched with
 			// expandPromptTemplates execute immediately and record nothing.
 			if (sendOptions?.expandPromptTemplates && text.startsWith("/")) {
 				const spaceIndex = text.indexOf(" ");
-				const name = spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
+				const name =
+					spaceIndex === -1 ? text.slice(1) : text.slice(1, spaceIndex);
 				const args = spaceIndex === -1 ? "" : text.slice(spaceIndex + 1);
 				const command = commands[name];
 				if (command) {
-					dispatches.push(
-						(async () => command.handler(args, commandCtx))(),
-					);
+					dispatches.push((async () => command.handler(args, commandCtx))());
 				}
 			}
 		},
@@ -405,7 +407,9 @@ describe("refusal detection", () => {
 			"Anthropic stream ended without a stop reason",
 			"model fallback",
 		]) {
-			expect(shouldHandleRefusal({ ...fableRefusal, errorMessage })).toBe(false);
+			expect(shouldHandleRefusal({ ...fableRefusal, errorMessage })).toBe(
+				false,
+			);
 		}
 	});
 
@@ -419,7 +423,9 @@ describe("refusal detection", () => {
 			"503 service unavailable",
 			"fetch failed",
 		]) {
-			expect(shouldHandleRefusal({ ...fableRefusal, errorMessage })).toBe(false);
+			expect(shouldHandleRefusal({ ...fableRefusal, errorMessage })).toBe(
+				false,
+			);
 		}
 	});
 
@@ -497,7 +503,9 @@ describe("branch target computation", () => {
 		expect(target).not.toBeNull();
 		const targetEntry = session.getEntry(target!);
 		expect(targetEntry?.type).toBe("message");
-		expect((targetEntry as { message: { role: string } }).message.role).toBe("user");
+		expect((targetEntry as { message: { role: string } }).message.role).toBe(
+			"user",
+		);
 	});
 
 	it("targets the parent when the trigger is a user message", () => {
@@ -520,7 +528,9 @@ describe("branch target computation", () => {
 		expect(target).not.toBeNull();
 		const targetEntry = session.getEntry(target!);
 		expect(targetEntry?.type).toBe("message");
-		expect((targetEntry as { message: { role: string } }).message.role).toBe("user");
+		expect((targetEntry as { message: { role: string } }).message.role).toBe(
+			"user",
+		);
 	});
 });
 
@@ -561,13 +571,18 @@ describe("interactive refusal handling", () => {
 	});
 
 	it("dispatches a no-op refresh to the marker leaf and restores the draft", async () => {
-		const harness = createHarness({ action: "edit", editorDraft: "steer away" });
+		const harness = createHarness({
+			action: "edit",
+			editorDraft: "steer away",
+		});
 
 		await harness.refuse();
 		await harness.settle();
 
 		expect(
-			harness.session.buildSessionContext().messages.map((message) => message.role),
+			harness.session
+				.buildSessionContext()
+				.messages.map((message) => message.role),
 		).toEqual(["user"]);
 		expect(harness.session.getLeafEntry()).toMatchObject({
 			type: "custom",
@@ -634,7 +649,9 @@ describe("interactive refusal handling", () => {
 		const refusalId = await harness.refuse();
 		await harness.settle();
 
-		const activeBranchIds = harness.session.getBranch().map((entry) => entry.id);
+		const activeBranchIds = harness.session
+			.getBranch()
+			.map((entry) => entry.id);
 		expect(activeBranchIds).toContain(toolBResultId);
 		expect(activeBranchIds).not.toContain(toolCAssistantId);
 		expect(activeBranchIds).not.toContain(toolCResultId);
@@ -718,9 +735,12 @@ describe("interactive refusal handling", () => {
 		try {
 			const session = SessionManager.create("/tmp/refusal-test", sessionDir);
 			const harness = createHarness({ action: "edit", session });
-		await harness.refuse();
+			await harness.refuse();
 
-			const reopened = SessionManager.open(session.getSessionFile()!, sessionDir);
+			const reopened = SessionManager.open(
+				session.getSessionFile()!,
+				sessionDir,
+			);
 			expect(
 				reopened.buildSessionContext().messages.map((message) => message.role),
 			).toEqual(["user"]);
@@ -795,9 +815,9 @@ describe("dispatched rewind (pi >= 0.84.2)", () => {
 		expect(harness.session.getLeafId()).toBe(
 			fileEntries[fileEntries.length - 1].id,
 		);
-		expect(
-			harness.session.getBranch().map((entry) => entry.id),
-		).not.toContain(refusalId);
+		expect(harness.session.getBranch().map((entry) => entry.id)).not.toContain(
+			refusalId,
+		);
 		expect(
 			harness.session
 				.buildSessionContext()
@@ -835,7 +855,10 @@ describe("dispatched rewind (pi >= 0.84.2)", () => {
 			await harness.refuse();
 			await harness.settle();
 
-			const reopened = SessionManager.open(session.getSessionFile()!, sessionDir);
+			const reopened = SessionManager.open(
+				session.getSessionFile()!,
+				sessionDir,
+			);
 			expect(
 				reopened.buildSessionContext().messages.map((message) => message.role),
 			).toEqual(["user", "assistant", "toolResult"]);
@@ -885,7 +908,9 @@ describe("dispatched rewind (pi >= 0.84.2)", () => {
 			{ targetId: harness.session.getLeafId() },
 		]);
 		expect(
-			harness.session.buildSessionContext().messages.map((message) => message.role),
+			harness.session
+				.buildSessionContext()
+				.messages.map((message) => message.role),
 		).toEqual(["user", "assistant", "toolResult"]);
 		expect(harness.session.getLeafEntry()).toMatchObject({
 			type: "custom",
@@ -914,7 +939,9 @@ describe("dispatched rewind (pi >= 0.84.2)", () => {
 		expect(harness.navigateTreeCalls).toEqual([]);
 		// A disabled command dispatch still preserves the branch and marker.
 		expect(
-			harness.session.buildSessionContext().messages.map((message) => message.role),
+			harness.session
+				.buildSessionContext()
+				.messages.map((message) => message.role),
 		).toEqual(["user"]);
 		expect(harness.session.getLeafEntry()).toMatchObject({
 			type: "custom",
@@ -935,7 +962,9 @@ describe("dispatched rewind (pi >= 0.84.2)", () => {
 		expect(harness.sentUserMessages).toEqual([]);
 		expect(harness.navigateTreeCalls).toEqual([]);
 		expect(
-			harness.session.buildSessionContext().messages.map((message) => message.role),
+			harness.session
+				.buildSessionContext()
+				.messages.map((message) => message.role),
 		).toEqual(["user"]);
 		expect(harness.session.getLeafEntry()).toMatchObject({
 			type: "custom",
