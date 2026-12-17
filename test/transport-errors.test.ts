@@ -47,7 +47,13 @@ test.each([
 			errorMessage: `connection error: ${original}`,
 		});
 		expect(message).toEqual(before);
-		expect(result?.message?.content).toBe(message.content);
+		const normalized = result?.message;
+		if (normalized?.role !== "assistant") {
+			throw new Error(
+				"Transport failure was not normalized to an assistant message",
+			);
+		}
+		expect(normalized.content).toBe(message.content);
 	}
 });
 

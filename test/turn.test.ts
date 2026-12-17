@@ -12,10 +12,22 @@ function userText(text: string) {
 	return { role: "user", content: [{ type: "text", text }] };
 }
 
+function assistantText(text: string) {
+	return { role: "assistant", content: [{ type: "text", text }] };
+}
+
+function toolResultBlock() {
+	return { type: "tool_result", tool_use_id: "t1" };
+}
+
 function toolResults() {
+	return { role: "user", content: [toolResultBlock()] };
+}
+
+function toolResultsWithText(text: string) {
 	return {
 		role: "user",
-		content: [{ type: "tool_result", tool_use_id: "t1" }],
+		content: [toolResultBlock(), { type: "text", text }],
 	};
 }
 
@@ -33,7 +45,7 @@ describe("nextTurn", () => {
 		const first = nextTurn("s2", [userText("hello")]);
 		const next = nextTurn("s2", [
 			userText("hello"),
-			{ role: "assistant", content: [{ type: "text", text: "hi" }] },
+			assistantText("hi"),
 			toolResults(),
 		]);
 		expect(next.promptId).toBe(first.promptId);
@@ -45,7 +57,7 @@ describe("nextTurn", () => {
 		const first = nextTurn("s3", [userText("hello")]);
 		const second = nextTurn("s3", [
 			userText("hello"),
-			{ role: "assistant", content: [{ type: "text", text: "hi" }] },
+			assistantText("hi"),
 			userText("next prompt"),
 		]);
 		expect(second.promptId).not.toBe(first.promptId);
@@ -76,7 +88,7 @@ describe("nextTurn", () => {
 		const a = nextTurn("session-a", [userText("hello")]);
 		const b = nextTurn("session-b", [
 			userText("hello"),
-			{ role: "assistant", content: [{ type: "text", text: "hi" }] },
+			assistantText("hi"),
 			userText("second"),
 		]);
 		expect(b.promptId).not.toBe(a.promptId);
@@ -87,22 +99,14 @@ describe("nextTurn", () => {
 		const first = nextTurn("s6", [userText("hello")]);
 		const mixed = nextTurn("s6", [
 			userText("hello"),
-			{
-				role: "user",
-				content: [
-					{ type: "tool_result", tool_use_id: "t1" },
-					{ type: "text", text: "and this" },
-				],
-			},
+			toolResultsWithText("and this"),
 		]);
 		expect(mixed.promptId).not.toBe(first.promptId);
 		expect(mixed.promptIndex).toBe(1);
 	});
 
 	it("falls back to a fresh prompt when no user message exists", () => {
-		const stamp = nextTurn("s7", [
-			{ role: "assistant", content: [{ type: "text", text: "hi" }] },
-		]);
+		const stamp = nextTurn("s7", [assistantText("hi")]);
 		expect(stamp.promptIndex).toBe(0);
 		expect(stamp.turnIndex).toBe(1);
 	});
