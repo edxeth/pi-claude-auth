@@ -194,9 +194,12 @@ export function patchClaudeCodeCch(serializedBody: string): string {
 type FetchInput = Parameters<FetchFunction>[0];
 type FetchInit = Parameters<FetchFunction>[1];
 
-/** Whether the fetch input is a Request (a URL string or URL has no headers). */
+/**
+ * Whether the fetch input is a Request of this runtime. Only those take the
+ * Request path; strings and URLs (whatever properties they carry) do not.
+ */
 function isRequest(input: FetchInput): input is Request {
-	return typeof input !== "string" && "headers" in input;
+	return input instanceof Request;
 }
 
 function requestHeaders(input: FetchInput, init?: RequestInit): Headers {
