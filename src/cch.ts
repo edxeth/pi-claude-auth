@@ -25,46 +25,15 @@ const PRIME64_3 = 0x16_56_67_b1_9e_37_79_f9n;
 const PRIME64_4 = 0x85_eb_ca_77_c2_b2_ae_63n;
 const PRIME64_5 = 0x27_d4_eb_2f_16_56_67_c5n;
 
-/** A value `JSON.parse` can return. */
-type JsonValue =
-	| string
-	| number
-	| boolean
-	| null
-	| Array<JsonValue>
-	| JsonObject;
-
-interface JsonObject {
-	[key: string]: JsonValue;
-}
-
-/**
- * Whether `value` is made of JSON values only. Always true for the output of
- * `JSON.parse`; walking it gives the parsed body a concrete type.
- */
-function isJsonValue(value: unknown): value is JsonValue {
-	if (
-		value === null ||
-		typeof value === "string" ||
-		typeof value === "number" ||
-		typeof value === "boolean"
-	) {
-		return true;
-	}
-	if (Array.isArray(value)) {
-		return value.every(isJsonValue);
-	}
-	return typeof value === "object" && Object.values(value).every(isJsonValue);
-}
-
-function isObject(value: JsonValue): value is JsonObject {
+/** Whether `value` is a JSON object (not null, not an array). */
+function isJsonObject(value: unknown): value is object {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function parseRequestBody(serializedBody: string): JsonObject {
+function parseRequestBody(serializedBody: string): object {
 	try {
 		const parsed: unknown = JSON.parse(serializedBody);
-		if (!isJsonValue(parsed) || !isObject(parsed)) {
+		if (!isJsonObject(parsed)) {
 			throw new Error("not an object");
 		}
 		return parsed;
@@ -173,16 +142,18 @@ export function xxHash64(bytes: Uint8Array, seed = 0n): bigint {
  */
 export function patchClaudeCodeCch(serializedBody: string): string {
 	const body = parseRequestBody(serializedBody);
+	const billingBlock: unknown =
+		"system" in body && Array.isArray(body.system) ? body.system[0] : undefined;
 	if (
-		!Array.isArray(body.system) ||
-		!isObject(body.system[0]) ||
-		typeof body.system[0].text !== "string"
+		!isJsonObject(billingBlock) ||
+		!("text" in billingBlock) ||
+		typeof billingBlock.text !== "string"
 	) {
 		throw new Error(
 			"pi-claude-auth OAuth request is missing the billing system block",
 		);
 	}
-	const billingText = body.system[0].text;
+	const billingText = billingBlock.text;
 	if (!billingText.startsWith("x-anthropic-billing-header: ")) {
 		throw new Error(
 			"pi-claude-auth OAuth request has an invalid billing block",
@@ -198,7 +169,11 @@ export function patchClaudeCodeCch(serializedBody: string): string {
 			"pi-claude-auth OAuth request has an invalid cch billing value",
 		);
 	}
-	if (typeof body.model !== "string" || !("max_tokens" in body)) {
+	if (
+		!("model" in body) ||
+		typeof body.model !== "string" ||
+		!("max_tokens" in body)
+	) {
 		throw new Error(
 			"pi-claude-auth OAuth request is missing model or max_tokens",
 		);
@@ -206,13 +181,13 @@ export function patchClaudeCodeCch(serializedBody: string): string {
 
 	const normalized = structuredClone(body);
 	normalized.model = "";
-	delete normalized.max_tokens;
+	Reflect.deleteProperty(normalized, "max_tokens");
 	const hash = xxHash64(
 		new TextEncoder().encode(JSON.stringify(normalized)),
 		CCH_SEED,
 	);
 	const cch = (hash & 0xf_ff_ffn).toString(16).padStart(5, "0");
-	body.system[0].text = billingText.replace(CCH_PLACEHOLDER, `cch=${cch}`);
+	billingBlock.text = billingText.replace(CCH_PLACEHOLDER, `cch=${cch}`);
 	return JSON.stringify(body);
 }
 
