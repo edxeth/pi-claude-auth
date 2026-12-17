@@ -25,12 +25,54 @@ const PRIME64_3 = 0x16_56_67_b1_9e_37_79_f9n;
 const PRIME64_4 = 0x85_eb_ca_77_c2_b2_ae_63n;
 const PRIME64_5 = 0x27_d4_eb_2f_16_56_67_c5n;
 
+/** A value `JSON.parse` can return. */
+type JsonValue =
+	| string
+	| number
+	| boolean
+	| null
+	| Array<JsonValue>
+	| JsonObject;
+
 interface JsonObject {
-	[key: string]: unknown;
+	[key: string]: JsonValue;
 }
 
-function isObject(value: unknown): value is JsonObject {
+/**
+ * Whether `value` is made of JSON values only. Always true for the output of
+ * `JSON.parse`; walking it gives the parsed body a concrete type.
+ */
+function isJsonValue(value: unknown): value is JsonValue {
+	if (
+		value === null ||
+		typeof value === "string" ||
+		typeof value === "number" ||
+		typeof value === "boolean"
+	) {
+		return true;
+	}
+	if (Array.isArray(value)) {
+		return value.every(isJsonValue);
+	}
+	return typeof value === "object" && Object.values(value).every(isJsonValue);
+}
+
+function isObject(value: JsonValue): value is JsonObject {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function parseRequestBody(serializedBody: string): JsonObject {
+	try {
+		const parsed: unknown = JSON.parse(serializedBody);
+		if (!isJsonValue(parsed) || !isObject(parsed)) {
+			throw new Error("not an object");
+		}
+		return parsed;
+	} catch {
+		throw new Error(
+			"pi-claude-auth expected the Anthropic SDK to serialize a JSON object",
+		);
+	}
 }
 
 function rotateLeft(value: bigint, bits: bigint): bigint {
@@ -130,18 +172,7 @@ export function xxHash64(bytes: Uint8Array, seed = 0n): bigint {
  * blocks irrelevant to the checksum — only the real top-level fields are.
  */
 export function patchClaudeCodeCch(serializedBody: string): string {
-	let body: JsonObject;
-	try {
-		const parsed = JSON.parse(serializedBody);
-		if (!isObject(parsed)) {
-			throw new Error("not an object");
-		}
-		body = parsed;
-	} catch {
-		throw new Error(
-			"pi-claude-auth expected the Anthropic SDK to serialize a JSON object",
-		);
-	}
+	const body = parseRequestBody(serializedBody);
 	if (
 		!Array.isArray(body.system) ||
 		!isObject(body.system[0]) ||
@@ -185,13 +216,16 @@ export function patchClaudeCodeCch(serializedBody: string): string {
 	return JSON.stringify(body);
 }
 
-function requestHeaders(
-	input: Parameters<FetchFunction>[0],
-	init?: RequestInit,
-): Headers {
-	const headers = new Headers(
-		input instanceof Request ? input.headers : undefined,
-	);
+type FetchInput = Parameters<FetchFunction>[0];
+type FetchInit = Parameters<FetchFunction>[1];
+
+/** Whether the fetch input is a Request (a URL string or URL has no headers). */
+function isRequest(input: FetchInput): input is Request {
+	return typeof input !== "string" && "headers" in input;
+}
+
+function requestHeaders(input: FetchInput, init?: RequestInit): Headers {
+	const headers = new Headers(isRequest(input) ? input.headers : undefined);
 	if (init?.headers) {
 		for (const [name, value] of new Headers(init.headers)) {
 			headers.set(name, value);
@@ -218,42 +252,53 @@ function promptIdFromBilling(serializedBody: string): string | null {
 export function createClaudeCodeFetch(
 	fetchImplementation: FetchFunction,
 ): FetchFunction {
-	return async (input, init) => {
+	const claudeCodeFetch = async (
+		input: FetchInput,
+		init?: FetchInit,
+	): Promise<Response> => {
 		const headers = requestHeaders(input, init);
 		if (!headers.has("x-client-request-id")) {
 			headers.set("x-client-request-id", crypto.randomUUID());
 		}
 
 		if (typeof init?.body === "string") {
-			const patched = patchClaudeCodeCch(init.body);
-			const cch = patched.match(/cch=([0-9a-f]{5});/)?.[1];
-			log("cch_patched", { cch });
-			const promptId = promptIdFromBilling(patched);
-			if (promptId && !headers.has("x-claude-code-prompt-id")) {
-				headers.set("x-claude-code-prompt-id", promptId);
-			}
-			return fetchImplementation(input, {
-				...init,
-				headers,
-				body: patched,
-			});
+			const body = signBody(init.body, headers);
+			return fetchImplementation(input, { ...init, headers, body });
 		}
-		if (input instanceof Request) {
-			const body = await input.clone().text();
-			const patched = patchClaudeCodeCch(body);
-			const cch = patched.match(/cch=([0-9a-f]{5});/)?.[1];
-			log("cch_patched", { cch });
-			const promptId = promptIdFromBilling(patched);
-			if (promptId && !headers.has("x-claude-code-prompt-id")) {
-				headers.set("x-claude-code-prompt-id", promptId);
-			}
-			const request = new Request(input, { headers, body: patched });
+		if (isRequest(input)) {
+			const body = signBody(await input.clone().text(), headers);
+			const request = new Request(input, {
+				method: input.method,
+				headers,
+				body,
+			});
 			return fetchImplementation(request);
 		}
 		throw new Error(
 			"pi-claude-auth OAuth request body is not available for cch patching",
 		);
 	};
+	// Bun's `typeof fetch` also carries `preconnect`; delegate it unchanged.
+	return Object.assign(claudeCodeFetch, {
+		preconnect: (...args: Parameters<FetchFunction["preconnect"]>) => {
+			fetchImplementation.preconnect(...args);
+		},
+	});
+}
+
+/**
+ * Resolve the cch placeholder in a serialized body and mirror its prompt id
+ * into the `x-claude-code-prompt-id` header unless the caller set one.
+ */
+function signBody(serializedBody: string, headers: Headers): string {
+	const patched = patchClaudeCodeCch(serializedBody);
+	const cch = patched.match(/cch=([0-9a-f]{5});/)?.[1];
+	log("cch_patched", { cch });
+	const promptId = promptIdFromBilling(patched);
+	if (promptId && !headers.has("x-claude-code-prompt-id")) {
+		headers.set("x-claude-code-prompt-id", promptId);
+	}
+	return patched;
 }
 
 /** Whether an Anthropic credential is an OAuth token (not an API key). */
