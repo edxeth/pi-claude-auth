@@ -2,8 +2,7 @@ import { createHash } from "node:crypto";
 import { CCH_PLACEHOLDER } from "./cch.ts";
 import { TURN_ORIGIN } from "./turn.ts";
 import type { TurnStamp } from "./turn.ts";
-import { isBlockList } from "./wire-message.ts";
-import type { WireMessage } from "./wire-message.ts";
+import { blockTypeIs, contentOf, roleIs, wireObject } from "./wire-message.ts";
 
 // Salt used in Claude Code's cc_version prompt fingerprint:
 // sha256("59cf53e54c78" + chars[4,7,20] of first user text + semver)[:3].
@@ -65,21 +64,25 @@ export function buildUserAgent(): string {
  * Claude Code's billing-header prompt selection: first user message, then all of
  * its text blocks concatenated. Used only for the cc_version fingerprint.
  */
-function extractFirstUserMessageText(
-	messages: ReadonlyArray<WireMessage>,
-): string {
-	const userMsg = messages.find((m) => m.role === "user");
+function extractFirstUserMessageText(messages: ReadonlyArray<unknown>): string {
+	const userMsg = messages.find((m) => roleIs(m, "user"));
 	if (userMsg === undefined) {
 		return "";
 	}
-	const content = userMsg.content;
+	const content = contentOf(userMsg);
 	if (typeof content === "string") {
 		return content;
 	}
-	if (isBlockList(content)) {
+	if (Array.isArray(content)) {
 		return content
-			.filter((b) => b.type === "text")
-			.map((b) => b.text ?? "")
+			.filter((b: unknown) => blockTypeIs(b, "text"))
+			.map((b: unknown) => {
+				const block: { readonly text?: unknown } | undefined = wireObject(
+					b,
+					"text",
+				);
+				return block?.text ?? "";
+			})
 			.join("");
 	}
 	return "";
@@ -113,7 +116,7 @@ function computeVersionSuffix(messageText: string, version: string): string {
  * over the exact bytes that go on the wire, not a pre-serialization guess.
  */
 export function buildBillingHeaderValue(
-	messages: ReadonlyArray<WireMessage>,
+	messages: ReadonlyArray<unknown>,
 	version: string,
 	entrypoint: string,
 	turn: TurnStamp,

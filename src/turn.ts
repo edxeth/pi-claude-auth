@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isBlockList } from "./wire-message.ts";
-import type { WireMessage } from "./wire-message.ts";
+import { blockTypeIs, contentOf, roleIs } from "./wire-message.ts";
 
 /**
  * Claude Code turn bookkeeping for the billing header.
@@ -46,19 +45,20 @@ interface SessionTurnState {
 // lifetime.
 const sessions = new Map<string, SessionTurnState>();
 
-function isToolResultContinuation(message: WireMessage): boolean {
-	const content = message.content;
+function isToolResultContinuation(message: unknown): boolean {
+	const content = contentOf(message);
 	return (
-		isBlockList(content) &&
+		Array.isArray(content) &&
 		content.length > 0 &&
-		content.every((block) => block.type === "tool_result")
+		content.every((block: unknown) => blockTypeIs(block, "tool_result"))
 	);
 }
 
-function findLastUserIndex(messages: ReadonlyArray<WireMessage>): number {
+function findLastUserIndex(messages: ReadonlyArray<unknown>): number {
 	for (let i = messages.length - 1; i >= 0; i--) {
-		// Optional chaining: null or undefined entries never match.
-		if (messages[i]?.role === "user") {
+		const message = messages[i];
+		// Optional chaining in the original read: null entries never match.
+		if (message !== null && message !== undefined && roleIs(message, "user")) {
 			return i;
 		}
 	}
@@ -72,7 +72,7 @@ function findLastUserIndex(messages: ReadonlyArray<WireMessage>): number {
  */
 export function nextTurn(
 	sessionKey: string,
-	messages: ReadonlyArray<WireMessage>,
+	messages: ReadonlyArray<unknown>,
 ): TurnStamp {
 	const lastUserIndex = findLastUserIndex(messages);
 	const lastUser = lastUserIndex >= 0 ? messages[lastUserIndex] : undefined;

@@ -5,8 +5,7 @@ import {
 } from "./signing.ts";
 import type { DeviceIdentity } from "./device-id.ts";
 import { nextTurn } from "./turn.ts";
-import { isMessageList } from "./wire-message.ts";
-import type { WireMessage } from "./wire-message.ts";
+import { roleIs, wireObject } from "./wire-message.ts";
 
 const BILLING_PREFIX = "x-anthropic-billing-header";
 // Identity line pi's built-in provider emits for OAuth tokens (our trigger).
@@ -26,7 +25,7 @@ const AGENT_SDK_IDENTITY =
 interface ClaudeRequest {
 	readonly payload: { system?: unknown };
 	readonly system: ReadonlyArray<unknown>;
-	readonly messages: ReadonlyArray<WireMessage>;
+	readonly messages: ReadonlyArray<unknown>;
 }
 
 /** The request fields the transform reads, each with one plain member read. */
@@ -95,16 +94,17 @@ function parseClaudeRequest(payload: unknown): ClaudeRequest | undefined {
 		return undefined;
 	}
 	const messages = fields.messages;
-	if (!isMessageList(messages)) {
+	if (!Array.isArray(messages)) {
 		return undefined;
 	}
+	const wireMessages: ReadonlyArray<unknown> = messages;
 	// A missing or non-array system has no legacy identity: not OAuth.
 	const system: unknown = fields.system;
 	if (!Array.isArray(system)) {
 		return undefined;
 	}
 	const systemEntries: ReadonlyArray<unknown> = system;
-	return { payload: fields, system: systemEntries, messages };
+	return { payload: fields, system: systemEntries, messages: wireMessages };
 }
 
 /**
@@ -157,13 +157,18 @@ function signedSystem(billingHeader: string, legacyIdentity: unknown) {
  * that carries the last relocated cache breakpoint.
  */
 function prependToFirstUserMessage(
-	messages: ReadonlyArray<WireMessage>,
+	messages: ReadonlyArray<unknown>,
 	moved: ReadonlyArray<RelocatedText>,
 ): void {
 	if (moved.length === 0) {
 		return;
 	}
-	const firstUser = messages.find((m) => m.role === "user");
+	const found = messages.find((m) => roleIs(m, "user"));
+	if (found === undefined) {
+		return;
+	}
+	// Defined here, so only a primitive is skipped; its fields read undefined.
+	const firstUser = wireObject(found, "content");
 	if (firstUser === undefined) {
 		return;
 	}
@@ -175,9 +180,10 @@ function prependToFirstUserMessage(
 		text: moved.map((entry) => entry.text).join("\n\n"),
 		...(prefixCacheControl ? { cache_control: prefixCacheControl } : null),
 	};
-	const content = firstUser.content;
+	const message: { content?: unknown } = firstUser;
+	const content = message.content;
 	if (typeof content === "string") {
-		firstUser.content = [prefixBlock, { type: "text", text: content }];
+		message.content = [prefixBlock, { type: "text", text: content }];
 	} else if (Array.isArray(content)) {
 		content.unshift(prefixBlock);
 	}

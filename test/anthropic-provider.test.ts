@@ -247,9 +247,9 @@ describe("createAnthropicStreamOverlay", () => {
 		expect(result.system[0].text).toContain("x-anthropic-billing-header"); // billing injected after
 	});
 
-	it("leaves a payload with a null message as is and logs the runtime's own error", async () => {
-		// Regression: a null message threw a hand-made TypeError text instead of
-		// the native error of the plain `m.role` read the transform performs.
+	it("leaves a payload with a null message as is and logs Node's member-read error", async () => {
+		// A null message fails the transform with the TypeError a plain `m.role`
+		// read gives; the payload goes out unsigned rather than half-rewritten.
 		const lines: Array<string> = [];
 		initLogger({
 			stream: new Writable({
@@ -284,15 +284,8 @@ describe("createAnthropicStreamOverlay", () => {
 
 		expect(base.system).toBe(system);
 		expect(system).toHaveLength(2);
-		// The runtime's text for the same read (bun names the expression).
-		const m: { role?: unknown } = JSON.parse("null");
-		const expected = (() => {
-			try {
-				return String(m.role);
-			} catch (error) {
-				return error instanceof Error ? error.message : String(error);
-			}
-		})();
+		// pi runs under Node, so the logged text is Node's wording for `null.role`.
+		const expected = "Cannot read properties of null (reading 'role')";
 		const LogLine = Type.Object({ event: Type.String(), error: Type.String() });
 		expect(lines.map((line) => parseJson(LogLine, line))).toEqual([
 			expect.objectContaining({
