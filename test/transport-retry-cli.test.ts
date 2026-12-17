@@ -58,14 +58,15 @@ function failure(message = reset, type = "api_error"): string {
 type JsonRecord = Record<string, unknown>;
 
 function record(value: unknown): JsonRecord {
-	if (typeof value !== "object" || value === null || Array.isArray(value))
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
 		throw new Error("Expected a JSON record in CLI fixture");
+	}
 	// SAFETY: the runtime check establishes an object indexed by JSON field names.
 	return value as JsonRecord;
 }
 
 async function runFixture(
-	responses: string[],
+	responses: Array<string>,
 	options: {
 		enabled?: boolean;
 		maxRetries?: number;
@@ -74,9 +75,11 @@ async function runFixture(
 	} = {},
 ) {
 	const executable = Bun.which("pi");
-	if (!executable) throw new Error("CLI integration tests require pi on PATH");
+	if (!executable) {
+		throw new Error("CLI integration tests require pi on PATH");
+	}
 	const directory = await mkdtemp(join(tmpdir(), "claude-transport-retry-"));
-	const requests: JsonRecord[] = [];
+	const requests: Array<JsonRecord> = [];
 	const server = Bun.serve({
 		hostname: "127.0.0.1",
 		port: 0,
@@ -84,8 +87,9 @@ async function runFixture(
 			requests.push(record(await request.json()));
 			const response =
 				responses[Math.min(requests.length - 1, responses.length - 1)];
-			if (response === undefined)
+			if (response === undefined) {
 				throw new Error("CLI fixture has no response");
+			}
 			return new Response(response, {
 				headers: { "Content-Type": "text/event-stream" },
 			});
@@ -100,7 +104,7 @@ async function runFixture(
 				retry: {
 					enabled: options.enabled ?? true,
 					maxRetries: options.maxRetries ?? 2,
-					baseDelayMs: options.abortDuringRetry ? 1_000 : 10,
+					baseDelayMs: options.abortDuringRetry ? 1000 : 10,
 					provider: { maxRetries: 0 },
 				},
 				compaction: { enabled: false },
@@ -159,7 +163,7 @@ async function runFixture(
 		);
 		child = running;
 		timer = setTimeout(() => running.kill(), 20_000);
-		const events: JsonRecord[] = [];
+		const events: Array<JsonRecord> = [];
 		const output = (async () => {
 			const decoder = new TextDecoder();
 			let buffer = "";
@@ -169,22 +173,28 @@ async function runFixture(
 				while ((newline = buffer.indexOf("\n")) >= 0) {
 					const line = buffer.slice(0, newline);
 					buffer = buffer.slice(newline + 1);
-					if (!line.trim()) continue;
+					if (!line.trim()) {
+						continue;
+					}
 					const value = record(JSON.parse(line));
 					events.push(value);
-					if (options.abortDuringRetry && value.type === "auto_retry_start")
+					if (options.abortDuringRetry && value.type === "auto_retry_start") {
 						running.stdin.write('{"id":"cancel","type":"abort"}\n');
-					if (options.abortDuringRetry && value.type === "agent_settled")
+					}
+					if (options.abortDuringRetry && value.type === "agent_settled") {
 						running.stdin.end();
+					}
 				}
 			}
 			expect(buffer + decoder.decode()).toBe("");
 		})();
-		if (options.abortDuringRetry)
+		if (options.abortDuringRetry) {
 			running.stdin.write(
 				'{"id":"prompt","type":"prompt","message":"Reply with exactly OK."}\n',
 			);
-		else running.stdin.end();
+		} else {
+			running.stdin.end();
+		}
 		const [, stderr, exitCode] = await Promise.all([
 			output,
 			new Response(running.stderr).text(),
@@ -200,7 +210,9 @@ async function runFixture(
 			: undefined;
 		return { requests, events, messages, toolEffects };
 	} finally {
-		if (timer) clearTimeout(timer);
+		if (timer) {
+			clearTimeout(timer);
+		}
 		if (child && child.exitCode === null) {
 			child.kill();
 			await child.exited;

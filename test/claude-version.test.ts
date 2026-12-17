@@ -44,12 +44,14 @@ function withLegacyCache(dir: string, body: string) {
 }
 
 function readState(dir: string): unknown {
-	return JSON.parse(readFileSync(join(dir, STATE_FILE), "utf-8"));
+	return JSON.parse(readFileSync(join(dir, STATE_FILE), "utf8"));
 }
 
 /** claudeCode.version in the new file, or null when the file is missing or has none. */
 function storedVersion(dir: string): string | null {
-	if (!existsSync(join(dir, STATE_FILE))) return null;
+	if (!existsSync(join(dir, STATE_FILE))) {
+		return null;
+	}
 	const state = readState(dir) as { claudeCode?: { version?: string } };
 	return state.claudeCode?.version ?? null;
 }
@@ -206,7 +208,7 @@ describe("initializeClaudeCodeVersion", () => {
 	const LEGACY_STATES = ["absent", "valid", "invalid"] as const;
 	const NEW_STATES = ["absent", "valid", "invalid"] as const;
 	const MODES = ["env", "offline", "online"] as const;
-	for (const legacyState of LEGACY_STATES)
+	for (const legacyState of LEGACY_STATES) {
 		for (const newState of NEW_STATES)
 			for (const mode of MODES)
 				it(`migration: legacy ${legacyState}, new file ${newState}, ${mode}`, async () => {
@@ -249,6 +251,7 @@ describe("initializeClaudeCodeVersion", () => {
 					expect(existsSync(join(dir, LEGACY_CACHE_FILE))).toBe(false);
 					expect(storedVersion(dir)).toBe(expectedStored);
 				});
+	}
 
 	// Regression: a legacy cache whose migration cannot write the new file still serves the version.
 	it.skipIf(process.getuid?.() === 0)(

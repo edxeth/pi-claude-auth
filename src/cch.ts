@@ -17,13 +17,13 @@ import { log } from "./logger.ts";
 
 export const CCH_PLACEHOLDER = "cch=00000";
 
-const CCH_SEED = 0x4d659218e32a3268n;
-const MASK_64 = 0xffffffffffffffffn;
-const PRIME64_1 = 0x9e3779b185ebca87n;
-const PRIME64_2 = 0xc2b2ae3d27d4eb4fn;
-const PRIME64_3 = 0x165667b19e3779f9n;
-const PRIME64_4 = 0x85ebca77c2b2ae63n;
-const PRIME64_5 = 0x27d4eb2f165667c5n;
+const CCH_SEED = 0x4d_65_92_18_e3_2a_32_68n;
+const MASK_64 = 0xff_ff_ff_ff_ff_ff_ff_ffn;
+const PRIME64_1 = 0x9e_37_79_b1_85_eb_ca_87n;
+const PRIME64_2 = 0xc2_b2_ae_3d_27_d4_eb_4fn;
+const PRIME64_3 = 0x16_56_67_b1_9e_37_79_f9n;
+const PRIME64_4 = 0x85_eb_ca_77_c2_b2_ae_63n;
+const PRIME64_5 = 0x27_d4_eb_2f_16_56_67_c5n;
 
 interface JsonObject {
 	[key: string]: unknown;
@@ -133,7 +133,9 @@ export function patchClaudeCodeCch(serializedBody: string): string {
 	let body: JsonObject;
 	try {
 		const parsed = JSON.parse(serializedBody);
-		if (!isObject(parsed)) throw new Error("not an object");
+		if (!isObject(parsed)) {
+			throw new Error("not an object");
+		}
 		body = parsed;
 	} catch {
 		throw new Error(
@@ -158,7 +160,9 @@ export function patchClaudeCodeCch(serializedBody: string): string {
 	if (!billingText.includes(CCH_PLACEHOLDER)) {
 		// Already-resolved bodies are passed through untouched. The check is not
 		// end-anchored: real billing blocks carry prompt/turn fields after cch.
-		if (/; cch=[0-9a-f]{5};/u.test(billingText)) return serializedBody;
+		if (/; cch=[0-9a-f]{5};/u.test(billingText)) {
+			return serializedBody;
+		}
 		throw new Error(
 			"pi-claude-auth OAuth request has an invalid cch billing value",
 		);
@@ -176,7 +180,7 @@ export function patchClaudeCodeCch(serializedBody: string): string {
 		new TextEncoder().encode(JSON.stringify(normalized)),
 		CCH_SEED,
 	);
-	const cch = (hash & 0xfffffn).toString(16).padStart(5, "0");
+	const cch = (hash & 0xf_ff_ffn).toString(16).padStart(5, "0");
 	body.system[0].text = billingText.replace(CCH_PLACEHOLDER, `cch=${cch}`);
 	return JSON.stringify(body);
 }
@@ -189,8 +193,9 @@ function requestHeaders(
 		input instanceof Request ? input.headers : undefined,
 	);
 	if (init?.headers) {
-		for (const [name, value] of new Headers(init.headers))
+		for (const [name, value] of new Headers(init.headers)) {
 			headers.set(name, value);
+		}
 	}
 	return headers;
 }
@@ -215,16 +220,18 @@ export function createClaudeCodeFetch(
 ): FetchFunction {
 	return async (input, init) => {
 		const headers = requestHeaders(input, init);
-		if (!headers.has("x-client-request-id"))
+		if (!headers.has("x-client-request-id")) {
 			headers.set("x-client-request-id", crypto.randomUUID());
+		}
 
 		if (typeof init?.body === "string") {
 			const patched = patchClaudeCodeCch(init.body);
 			const cch = patched.match(/cch=([0-9a-f]{5});/)?.[1];
 			log("cch_patched", { cch });
 			const promptId = promptIdFromBilling(patched);
-			if (promptId && !headers.has("x-claude-code-prompt-id"))
+			if (promptId && !headers.has("x-claude-code-prompt-id")) {
 				headers.set("x-claude-code-prompt-id", promptId);
+			}
 			return fetchImplementation(input, {
 				...init,
 				headers,
@@ -237,8 +244,9 @@ export function createClaudeCodeFetch(
 			const cch = patched.match(/cch=([0-9a-f]{5});/)?.[1];
 			log("cch_patched", { cch });
 			const promptId = promptIdFromBilling(patched);
-			if (promptId && !headers.has("x-claude-code-prompt-id"))
+			if (promptId && !headers.has("x-claude-code-prompt-id")) {
 				headers.set("x-claude-code-prompt-id", promptId);
+			}
 			const request = new Request(input, { headers, body: patched });
 			return fetchImplementation(request);
 		}

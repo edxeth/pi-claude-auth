@@ -11,7 +11,7 @@ import { loadClaudeCodeIdentity } from "../src/device-id.ts";
  */
 
 describe("loadClaudeCodeIdentity", () => {
-	const dirs: string[] = [];
+	const dirs: Array<string> = [];
 
 	function fixturePath(contents: string): string {
 		const dir = mkdtempSync(join(tmpdir(), "pi-claude-auth-device-"));
@@ -21,7 +21,9 @@ describe("loadClaudeCodeIdentity", () => {
 	}
 
 	afterEach(() => {
-		for (const dir of dirs) rmSync(dir, { recursive: true, force: true });
+		for (const dir of dirs) {
+			rmSync(dir, { recursive: true, force: true });
+		}
 		dirs.length = 0;
 	});
 

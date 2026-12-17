@@ -33,7 +33,7 @@ function defaultClaudeJsonPath(): string {
 }
 
 async function readIdentity(path: string): Promise<DeviceIdentity | null> {
-	const parsed = JSON.parse(await readFile(path, "utf-8")) as ClaudeJson;
+	const parsed = JSON.parse(await readFile(path, "utf8")) as ClaudeJson;
 	if (typeof parsed.userID !== "string" || parsed.userID.length === 0) {
 		return null;
 	}

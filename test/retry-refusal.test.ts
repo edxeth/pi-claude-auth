@@ -2,10 +2,8 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	type ExtensionAPI,
-	SessionManager,
-} from "@earendil-works/pi-coding-agent";
+import { SessionManager } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	computeBranchTarget,
 	getRefusalMode,
@@ -14,7 +12,7 @@ import {
 	supportsCommandDispatch,
 } from "../src/retry-refusal.ts";
 
-type Handler = (...args: unknown[]) => unknown;
+type Handler = (...args: Array<unknown>) => unknown;
 
 const ZERO_USAGE = {
 	input: 0,
@@ -37,7 +35,7 @@ function appendUser(session: SessionManager, content: string): string {
 
 function appendToolCalls(
 	session: SessionManager,
-	calls: ToolCall[],
+	calls: Array<ToolCall>,
 	text?: string,
 ): string {
 	return session.appendMessage({
@@ -81,8 +79,11 @@ beforeEach(() => {
 	delete process.env.PI_CLAUDE_AUTH_REFUSAL_MODE;
 });
 afterEach(() => {
-	if (savedMode === undefined) delete process.env.PI_CLAUDE_AUTH_REFUSAL_MODE;
-	else process.env.PI_CLAUDE_AUTH_REFUSAL_MODE = savedMode;
+	if (savedMode === undefined) {
+		delete process.env.PI_CLAUDE_AUTH_REFUSAL_MODE;
+	} else {
+		process.env.PI_CLAUDE_AUTH_REFUSAL_MODE = savedMode;
+	}
 });
 
 const fableRefusal = {
@@ -114,18 +115,20 @@ interface HarnessOptions {
 }
 
 function createHarness(options: HarnessOptions = {}) {
-	const handlers: Record<string, Handler[]> = {};
-	const notifications: unknown[] = [];
-	const sentMessages: unknown[] = [];
-	const appendedEntries: unknown[] = [];
-	const editorValues: string[] = [];
-	const selectedModels: unknown[] = [];
-	const commands: Record<string, { handler: (...args: unknown[]) => unknown }> =
-		{};
+	const handlers: Record<string, Array<Handler>> = {};
+	const notifications: Array<unknown> = [];
+	const sentMessages: Array<unknown> = [];
+	const appendedEntries: Array<unknown> = [];
+	const editorValues: Array<string> = [];
+	const selectedModels: Array<unknown> = [];
+	const commands: Record<
+		string,
+		{ handler: (...args: Array<unknown>) => unknown }
+	> = {};
 	const sentUserMessages: Array<{ text: string; options: unknown }> = [];
 	const navigateTreeCalls: Array<{ targetId: string }> = [];
-	const dispatches: Promise<unknown>[] = [];
-	const menuTitles: string[] = [];
+	const dispatches: Array<Promise<unknown>> = [];
+	const menuTitles: Array<string> = [];
 	let menuCalls = 0;
 	let editorText = options.editorDraft ?? "";
 	let idleGateOpen = true;
@@ -165,7 +168,9 @@ function createHarness(options: HarnessOptions = {}) {
 			commands[name] = definition;
 		},
 		getCommands() {
-			if (options.commandNameCollision) return [];
+			if (options.commandNameCollision) {
+				return [];
+			}
 			return Object.keys(commands).map((name) => ({
 				name,
 				source: "extension",
@@ -209,9 +214,15 @@ function createHarness(options: HarnessOptions = {}) {
 		model: refusedModel,
 		modelRegistry: {
 			find(provider: string, id: string) {
-				if (provider !== "anthropic") return undefined;
-				if (id === fallbackModel.id) return fallbackModel;
-				if (id === refusedModel.id) return refusedModel;
+				if (provider !== "anthropic") {
+					return undefined;
+				}
+				if (id === fallbackModel.id) {
+					return fallbackModel;
+				}
+				if (id === refusedModel.id) {
+					return refusedModel;
+				}
 				return undefined;
 			},
 		},
@@ -227,11 +238,15 @@ function createHarness(options: HarnessOptions = {}) {
 			getEditorText() {
 				return editorText;
 			},
-			async select(title: string, choices: string[]) {
+			async select(title: string, choices: Array<string>) {
 				menuCalls++;
 				menuTitles.push(title);
-				if (options.action === "continue") return choices[0];
-				if (options.action === "edit") return choices[1];
+				if (options.action === "continue") {
+					return choices[0];
+				}
+				if (options.action === "edit") {
+					return choices[1];
+				}
 				return undefined;
 			},
 		},
@@ -255,15 +270,20 @@ function createHarness(options: HarnessOptions = {}) {
 			// the current-leaf no-op returns first (before any hook), then
 			// session_before_tree handlers are awaited, and only afterwards
 			// does the branch move happen.
-			if (targetId === session.getLeafId()) return { cancelled: false };
+			if (targetId === session.getLeafId()) {
+				return { cancelled: false };
+			}
 			const oldLeafId = session.getLeafId();
 			const entry = session.getEntry(targetId);
-			if (!entry) throw new Error(`Entry ${targetId} not found`);
+			if (!entry) {
+				throw new Error(`Entry ${targetId} not found`);
+			}
 			for (const handler of handlers.session_before_tree ?? []) {
 				const result = await handler({}, ctx);
 				if (result && typeof result === "object" && "cancel" in result) {
-					if ((result as { cancel: boolean }).cancel)
+					if ((result as { cancel: boolean }).cancel) {
 						return { cancelled: true };
+					}
 				}
 			}
 			// Real semantics: user and custom messages lift their text to the
@@ -282,8 +302,11 @@ function createHarness(options: HarnessOptions = {}) {
 			} else {
 				newLeafId = targetId;
 			}
-			if (newLeafId === null) session.resetLeaf();
-			else session.branch(newLeafId);
+			if (newLeafId === null) {
+				session.resetLeaf();
+			} else {
+				session.branch(newLeafId);
+			}
 			for (const handler of handlers.session_tree ?? []) {
 				await handler({ newLeafId, oldLeafId }, ctx);
 			}
@@ -336,7 +359,9 @@ function createHarness(options: HarnessOptions = {}) {
 		session,
 		releaseIdle() {
 			idleGateOpen = true;
-			for (const resolve of idleWaiters) resolve();
+			for (const resolve of idleWaiters) {
+				resolve();
+			}
 			idleWaiters = [];
 		},
 		async settle() {
@@ -678,15 +703,13 @@ describe("interactive refusal handling", () => {
 		expect(activeToolCallIds).toEqual(["baseline-read", "log-scan"]);
 		expect(activeToolResultIds).toEqual(activeToolCallIds);
 		const fileEntries = harness.session.getEntries();
-		expect(fileEntries[fileEntries.length - 1]).toMatchObject({
+		expect(fileEntries.at(-1)).toMatchObject({
 			type: "custom",
 			parentId: toolBResultId,
 			customType: "claude-refusal-branch",
 		});
 		// The no-op refresh keeps the marker as the leaf.
-		expect(harness.session.getLeafId()).toBe(
-			fileEntries[fileEntries.length - 1].id,
-		);
+		expect(harness.session.getLeafId()).toBe(fileEntries.at(-1).id);
 		expect(harness.editorValues).toEqual(["change course before tool C"]);
 
 		// Pi's canonical branch retains the completed tool work.
@@ -806,15 +829,13 @@ describe("dispatched rewind (pi >= 0.84.2)", () => {
 			},
 		]);
 		const fileEntries = harness.session.getEntries();
-		expect(fileEntries[fileEntries.length - 1]).toMatchObject({
+		expect(fileEntries.at(-1)).toMatchObject({
 			type: "custom",
 			parentId: toolAResultId,
 			customType: "claude-refusal-branch",
 		});
 		// The no-op navigation moves nothing: the marker stays the leaf.
-		expect(harness.session.getLeafId()).toBe(
-			fileEntries[fileEntries.length - 1].id,
-		);
+		expect(harness.session.getLeafId()).toBe(fileEntries.at(-1).id);
 		expect(harness.session.getBranch().map((entry) => entry.id)).not.toContain(
 			refusalId,
 		);

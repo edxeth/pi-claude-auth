@@ -58,9 +58,11 @@ function isToolResultContinuation(message: WireMessage): boolean {
 	);
 }
 
-function findLastUserIndex(messages: WireMessage[]): number {
+function findLastUserIndex(messages: Array<WireMessage>): number {
 	for (let i = messages.length - 1; i >= 0; i--) {
-		if (messages[i]?.role === "user") return i;
+		if (messages[i]?.role === "user") {
+			return i;
+		}
 	}
 	return -1;
 }
@@ -72,7 +74,7 @@ function findLastUserIndex(messages: WireMessage[]): number {
  */
 export function nextTurn(
 	sessionKey: string,
-	messages: WireMessage[],
+	messages: Array<WireMessage>,
 ): TurnStamp {
 	const lastUserIndex = findLastUserIndex(messages);
 	const lastUser = lastUserIndex >= 0 ? messages[lastUserIndex] : undefined;

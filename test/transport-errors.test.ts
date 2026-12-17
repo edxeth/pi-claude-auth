@@ -56,7 +56,9 @@ test("normalization is idempotent and preserves the raw JSON diagnostic", () => 
 		'{"type":"error","error":{"type":"api_error","message":"unexpected EOF"}}',
 	);
 	const result = normalizeTransportError({ type: "message_end", message });
-	if (!result?.message) throw new Error("Transport failure was not normalized");
+	if (!result?.message) {
+		throw new Error("Transport failure was not normalized");
+	}
 	expect(
 		normalizeTransportError({ type: "message_end", message: result.message }),
 	).toBeUndefined();
@@ -98,7 +100,7 @@ test("does not change other providers, APIs, successful responses or cancellatio
 	const base = failed("unexpected EOF");
 	const missingError = failed("");
 	delete missingError.errorMessage;
-	const messages: AssistantMessage[] = [
+	const messages: Array<AssistantMessage> = [
 		{ ...base, provider: "openai" },
 		{ ...base, provider: "anthropic-kiro" },
 		{ ...base, api: "openai-responses" },
@@ -108,10 +110,11 @@ test("does not change other providers, APIs, successful responses or cancellatio
 		{ ...base, stopReason: "length" },
 		missingError,
 	];
-	for (const message of messages)
+	for (const message of messages) {
 		expect(
 			normalizeTransportError({ type: "message_end", message }),
 		).toBeUndefined();
+	}
 });
 
 test("does not treat user content or tool failures as model transport failures", () => {

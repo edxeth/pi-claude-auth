@@ -40,7 +40,7 @@ describe("patchClaudeCodeCch", () => {
 					max_tokens: 7,
 				},
 			],
-			max_tokens: 64000,
+			max_tokens: 64_000,
 			stream: true,
 			system: [
 				{
@@ -122,7 +122,7 @@ describe("billing -> cch end-to-end pipeline", () => {
 			],
 		};
 		const injected = injectBillingHeader(payload) as {
-			system: { text: string }[];
+			system: Array<{ text: string }>;
 		};
 		expect(injected).toBeDefined();
 		expect(injected.system[0].text).toContain("cch=00000");
@@ -130,7 +130,7 @@ describe("billing -> cch end-to-end pipeline", () => {
 		const patched = JSON.parse(
 			patchClaudeCodeCch(JSON.stringify(injected)),
 		) as {
-			system: { text: string }[];
+			system: Array<{ text: string }>;
 		};
 		// The digest now sits mid-block: prompt/turn fields follow cch.
 		expect(patched.system[0].text).toMatch(/cch=[0-9a-f]{5}; cc_prompt_id=/u);

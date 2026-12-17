@@ -35,7 +35,9 @@ interface AssistantRefusalCandidate {
 }
 
 function isAnthropicFableOrOpus5(model: unknown): boolean {
-	if (typeof model !== "string") return false;
+	if (typeof model !== "string") {
+		return false;
+	}
 	const id = model.toLowerCase();
 	return id.includes("claude-fable-5") || id.includes("claude-opus-5");
 }
@@ -52,7 +54,9 @@ function isAnthropicFableOrOpus5(model: unknown): boolean {
  * Anthropic sends no explanation.
  */
 function isRefusalError(message: unknown): boolean {
-	if (typeof message !== "string") return false;
+	if (typeof message !== "string") {
+		return false;
+	}
 	return /refus|declin|classifier|safety|safeguard|usage policy|violative|refusals-and-fallback/i.test(
 		message,
 	);
@@ -69,9 +73,12 @@ function classifyInterruption(
 	) {
 		return undefined;
 	}
-	if (message.errorMessage === MID_OUTPUT_FALLBACK_ERROR)
+	if (message.errorMessage === MID_OUTPUT_FALLBACK_ERROR) {
 		return "midOutputFallback";
-	if (isRefusalError(message.errorMessage)) return "refusal";
+	}
+	if (isRefusalError(message.errorMessage)) {
+		return "refusal";
+	}
 	return undefined;
 }
 
@@ -114,9 +121,13 @@ function parseVersion(version: string): [number, number, number] | null {
 export function supportsCommandDispatch(piVersion: string): boolean {
 	const version = parseVersion(piVersion);
 	const minimum = parseVersion(MIN_PI_VERSION_FOR_DISPATCH);
-	if (version === null || minimum === null) return false;
+	if (version === null || minimum === null) {
+		return false;
+	}
 	for (let i = 0; i < 3; i++) {
-		if (version[i] !== minimum[i]) return version[i] > minimum[i];
+		if (version[i] !== minimum[i]) {
+			return version[i] > minimum[i];
+		}
 	}
 	return true;
 }
@@ -126,9 +137,12 @@ function displayModelName(
 	provider: string,
 	modelId: unknown,
 ): string {
-	if (typeof modelId !== "string" || modelId.trim().length === 0)
+	if (typeof modelId !== "string" || modelId.trim().length === 0) {
 		return "unknown model";
-	if (ctx.model?.id === modelId && ctx.model.name) return ctx.model.name;
+	}
+	if (ctx.model?.id === modelId && ctx.model.name) {
+		return ctx.model.name;
+	}
 	return ctx.modelRegistry.find(provider, modelId)?.name || modelId;
 }
 
@@ -144,9 +158,7 @@ function messageEntry(
 	id: string,
 ): SessionMessageEntry | undefined {
 	const entry = sessionManager.getEntry(id);
-	return entry?.type === "message"
-		? (entry as unknown as SessionMessageEntry)
-		: undefined;
+	return entry?.type === "message" ? entry : undefined;
 }
 
 /**
@@ -164,12 +176,18 @@ export function computeBranchTarget(
 	triggerId: string,
 ): string | null {
 	let current = messageEntry(sessionManager, triggerId);
-	if (!current) return triggerId;
+	if (!current) {
+		return triggerId;
+	}
 
 	while (current.message.role === "toolResult") {
-		if (!current.parentId) return null;
+		if (!current.parentId) {
+			return null;
+		}
 		const parent = messageEntry(sessionManager, current.parentId);
-		if (!parent) return current.parentId;
+		if (!parent) {
+			return current.parentId;
+		}
 		current = parent;
 	}
 
@@ -195,8 +213,12 @@ async function chooseRefusalAction(
 		title,
 		canEdit ? [continueLabel, editLabel] : [continueLabel],
 	);
-	if (choice === continueLabel) return "continue";
-	if (choice === editLabel) return "edit";
+	if (choice === continueLabel) {
+		return "continue";
+	}
+	if (choice === editLabel) {
+		return "edit";
+	}
 	return undefined;
 }
 
@@ -214,17 +236,21 @@ function findEntryIdByMessage(
 	const entries = sessionManager.getEntries();
 	for (let i = entries.length - 1; i >= 0; i--) {
 		const entry = entries[i];
-		if (entry.type === "message" && entry.message === message) return entry.id;
+		if (entry.type === "message" && entry.message === message) {
+			return entry.id;
+		}
 	}
 	return undefined;
 }
 
 function lastAssistantMessage(
-	messages: unknown[],
+	messages: Array<unknown>,
 ): AssistantRefusalCandidate | undefined {
 	for (let i = messages.length - 1; i >= 0; i--) {
 		const message = messages[i] as AssistantRefusalCandidate;
-		if (message.role === "assistant") return message;
+		if (message.role === "assistant") {
+			return message;
+		}
 	}
 	return undefined;
 }
@@ -288,8 +314,11 @@ export function registerRetryAfterRefusal(
 	): boolean {
 		const sm = ctx.sessionManager as unknown as SessionManager;
 		try {
-			if (targetId === null) sm.resetLeaf();
-			else sm.branch(targetId);
+			if (targetId === null) {
+				sm.resetLeaf();
+			} else {
+				sm.branch(targetId);
+			}
 		} catch {
 			ctx.ui.notify(
 				"Could not branch to the point before the refusal.",
@@ -319,7 +348,9 @@ export function registerRetryAfterRefusal(
 				pendingRefreshLeafId = undefined;
 				// The command is visible to users (autocomplete, getCommands()):
 				// without a pending refresh, manual runs are no-ops.
-				if (!expectedLeafId) return;
+				if (!expectedLeafId) {
+					return;
+				}
 
 				try {
 					await ctx.waitForIdle();
@@ -363,7 +394,9 @@ export function registerRetryAfterRefusal(
 	pi.on("agent_end", async (event, ctx) => {
 		const message = lastAssistantMessage(event.messages);
 		const interruption = message ? classifyInterruption(message) : undefined;
-		if (!message || !interruption) return;
+		if (!message || !interruption) {
+			return;
+		}
 
 		const refusedModelName = displayModelName(ctx, "anthropic", message.model);
 		if (getRefusalMode() === "auto") {
@@ -399,7 +432,9 @@ export function registerRetryAfterRefusal(
 			await continueWithFallback(ctx, refusedModelName);
 			return;
 		}
-		if (action !== "edit" || !triggerId) return;
+		if (action !== "edit" || !triggerId) {
+			return;
+		}
 
 		const targetId = computeBranchTarget(ctx.sessionManager, triggerId);
 		const draft = ctx.ui.getEditorText();
@@ -412,7 +447,9 @@ export function registerRetryAfterRefusal(
 		// session leaf; on pi >= 0.84.2 a dispatched internal command waits for
 		// idle, confirms the leaf is still that marker, and no-op-navigates to
 		// it so the TUI re-renders the repaired transcript.
-		if (!rewindDirectly(ctx, triggerId, targetId)) return;
+		if (!rewindDirectly(ctx, triggerId, targetId)) {
+			return;
+		}
 
 		// Only the TUI has a transcript to refresh; RPC has no view and print
 		// mode never reaches the interactive menu.

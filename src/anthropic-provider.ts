@@ -76,14 +76,14 @@ function mergeClaudeCodeOptions<T extends StreamOptions>(
 					log("billing_header_injected", {});
 					return updated;
 				}
-			} catch (err) {
+			} catch (error) {
 				log("billing_header_error", {
-					error: err instanceof Error ? err.message : String(err),
+					error: error instanceof Error ? error.message : String(error),
 				});
 			}
 			return prior;
 		},
-	} as T;
+	};
 }
 
 /**
@@ -96,7 +96,7 @@ function withoutMessageThreads(model: Model<Api>): Model<Api> {
 	return {
 		...model,
 		compat: { ...model.compat, supportsMessageThreads: false },
-	} as Model<Api>;
+	};
 }
 
 /**
@@ -112,7 +112,9 @@ const STREAM_ONLY_OPTION_KEYS = [
 ] as const;
 
 function isApiShapedOptions(options?: SimpleStreamOptions): boolean {
-	if (!options) return false;
+	if (!options) {
+		return false;
+	}
 	// Probe opaquely: these keys exist on the api-shaped option types, and the
 	// options bag crosses the composer collapsed into one untyped-in-practice
 	// handler.
@@ -165,8 +167,9 @@ export function createAnthropicStreamOverlay(
 	base: Provider,
 	device: DeviceIdentity | null = null,
 ): AnthropicStreamOverlay {
-	if (base.id !== "anthropic")
+	if (base.id !== "anthropic") {
 		throw new Error(`pi-claude-auth cannot overlay provider "${base.id}"`);
+	}
 	// The options bag passes through opaquely: the composer collapsed the two
 	// entry points into one handler, so neither pi-ai parameter type fits both.
 	type StreamDelegate = (
@@ -178,10 +181,11 @@ export function createAnthropicStreamOverlay(
 		api: "anthropic-messages",
 		streamSimple(model, context, options) {
 			const delegate: StreamDelegate = isApiShapedOptions(options)
-				? (m, c, o) => base.stream(m, c, o as never)
+				? (m, c, o) => base.stream(m, c, o)
 				: (m, c, o) => base.streamSimple(m, c, o);
-			if (!options || !isAnthropicOAuthToken(options.apiKey))
+			if (!options || !isAnthropicOAuthToken(options.apiKey)) {
 				return delegate(model, context, options);
+			}
 			return delegate(
 				withoutMessageThreads(model),
 				context,

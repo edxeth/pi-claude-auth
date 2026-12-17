@@ -8,7 +8,7 @@ import loadExtension from "../src/index.ts";
 
 const originalFetch = globalThis.fetch;
 
-type Handler = (...args: unknown[]) => unknown;
+type Handler = (...args: Array<unknown>) => unknown;
 
 interface RegisteredOverlay {
 	id: string;
@@ -20,15 +20,15 @@ interface SpyPi {
 	registerProvider(name: string, config: ProviderConfig): void;
 	on(event: string, handler: Handler): void;
 	registerCommand(name: string, definition: { description?: string }): void;
-	getCommands(): { name: string; source: string }[];
-	registeredOverlays: RegisteredOverlay[];
-	handlers: Record<string, Handler[]>;
+	getCommands(): Array<{ name: string; source: string }>;
+	registeredOverlays: Array<RegisteredOverlay>;
+	handlers: Record<string, Array<Handler>>;
 	commands: Record<string, { description?: string }>;
 }
 
 function makeSpyPi(): SpyPi {
-	const registeredOverlays: RegisteredOverlay[] = [];
-	const handlers: Record<string, Handler[]> = {};
+	const registeredOverlays: Array<RegisteredOverlay> = [];
+	const handlers: Record<string, Array<Handler>> = {};
 	const commands: Record<string, { description?: string }> = {};
 	return {
 		registeredOverlays,
@@ -145,7 +145,7 @@ describe("extension wiring (Pi owns the OAuth lifecycle)", () => {
 		const spy = makeSpyPi();
 		await loadExtension(spy as unknown as ExtensionAPI);
 
-		const notifications: { message: string; kind: string }[] = [];
+		const notifications: Array<{ message: string; kind: string }> = [];
 		let customCalled = false;
 		const ctx = {
 			mode: "tui",

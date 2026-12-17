@@ -9,12 +9,16 @@ const TRANSIENT_TRANSPORT_FAILURE =
 
 function transportMessage(errorMessage: string): string | undefined {
 	const text = errorMessage.trim();
-	if (!text.startsWith("{")) return text;
+	if (!text.startsWith("{")) {
+		return text;
+	}
 	let envelope: unknown;
 	try {
 		envelope = JSON.parse(text);
 	} catch (error) {
-		if (error instanceof SyntaxError) return undefined;
+		if (error instanceof SyntaxError) {
+			return undefined;
+		}
 		throw error;
 	}
 	if (
@@ -25,16 +29,18 @@ function transportMessage(errorMessage: string): string | undefined {
 		!("error" in envelope) ||
 		typeof envelope.error !== "object" ||
 		envelope.error === null
-	)
+	) {
 		return undefined;
+	}
 	const error = envelope.error;
 	if (
 		!("type" in error) ||
 		error.type !== "api_error" ||
 		!("message" in error) ||
 		typeof error.message !== "string"
-	)
+	) {
 		return undefined;
+	}
 	return error.message.trim();
 }
 
@@ -53,10 +59,13 @@ export function normalizeTransportError(
 		message.api !== "anthropic-messages" ||
 		message.stopReason !== "error" ||
 		!message.errorMessage
-	)
+	) {
 		return undefined;
+	}
 	const text = transportMessage(message.errorMessage);
-	if (!text || !TRANSIENT_TRANSPORT_FAILURE.test(text)) return undefined;
+	if (!text || !TRANSIENT_TRANSPORT_FAILURE.test(text)) {
+		return undefined;
+	}
 	// Preserve the original diagnostic; only add a phrase Pi's retry classifier
 	// recognizes. A second pass cannot match this prefix, so the hook is idempotent.
 	return {

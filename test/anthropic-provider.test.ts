@@ -5,10 +5,8 @@ import type {
 	Provider,
 	ProviderHeaders,
 } from "@earendil-works/pi-ai";
-import {
-	createAnthropicStreamOverlay,
-	type AnthropicStreamOverlay,
-} from "../src/anthropic-provider.ts";
+import { createAnthropicStreamOverlay } from "../src/anthropic-provider.ts";
+import type { AnthropicStreamOverlay } from "../src/anthropic-provider.ts";
 
 interface RecordedCall {
 	method: "stream" | "streamSimple";
@@ -24,8 +22,10 @@ const MODEL = {
  * Minimal provider that records delegated calls. Only `id`/`stream`/`streamSimple`
  * matter for the overlay, so the rest of the Provider shape is stubbed out.
  */
-function recordingAnthropicProvider(): Provider & { calls: RecordedCall[] } {
-	const calls: RecordedCall[] = [];
+function recordingAnthropicProvider(): Provider & {
+	calls: Array<RecordedCall>;
+} {
+	const calls: Array<RecordedCall> = [];
 	return {
 		id: "anthropic",
 		name: "anthropic",
@@ -38,11 +38,11 @@ function recordingAnthropicProvider(): Provider & { calls: RecordedCall[] } {
 			return {} as never;
 		},
 		calls,
-	} as unknown as Provider & { calls: RecordedCall[] };
+	} as unknown as Provider & { calls: Array<RecordedCall> };
 }
 
 function overlayOver(
-	fake: Provider & { calls: RecordedCall[] },
+	fake: Provider & { calls: Array<RecordedCall> },
 ): AnthropicStreamOverlay {
 	return createAnthropicStreamOverlay(fake);
 }
@@ -74,7 +74,7 @@ describe("createAnthropicStreamOverlay", () => {
 		const overlay = overlayOver(fake);
 		const opts = { apiKey: "sk-ant-api03-realapikey" };
 
-		overlay.streamSimple(MODEL, {} as never, opts as never);
+		overlay.streamSimple(MODEL, {} as never, opts);
 
 		expect(fake.calls).toHaveLength(1);
 		expect(fake.calls[0].method).toBe("streamSimple");
@@ -167,20 +167,16 @@ describe("createAnthropicStreamOverlay", () => {
 		const fake = recordingAnthropicProvider();
 		const overlay = overlayOver(fake);
 
-		const seen: unknown[] = [];
+		const seen: Array<unknown> = [];
 		const priorTransform = (payload: unknown) => {
 			seen.push(payload);
 			return { ...(payload as object), priorRan: true };
 		};
 
-		overlay.streamSimple(
-			MODEL,
-			{} as never,
-			{
-				apiKey: "sk-ant-oat-xyz",
-				onPayload: priorTransform,
-			} as never,
-		);
+		overlay.streamSimple(MODEL, {} as never, {
+			apiKey: "sk-ant-oat-xyz",
+			onPayload: priorTransform,
+		});
 		const merged = fake.calls[0].options as {
 			onPayload: (p: unknown, m: unknown) => Promise<unknown>;
 		};
@@ -199,7 +195,7 @@ describe("createAnthropicStreamOverlay", () => {
 		};
 		const result = (await merged.onPayload(base, {})) as {
 			priorRan: boolean;
-			system: { text: string }[];
+			system: Array<{ text: string }>;
 		};
 
 		expect(seen).toHaveLength(1); // the prior transform ran on the original payload

@@ -46,10 +46,14 @@ function isClaudeModel(model: unknown): model is string {
 }
 
 function entryText(entry: unknown): string {
-	if (typeof entry === "string") return entry;
+	if (typeof entry === "string") {
+		return entry;
+	}
 	if (entry && typeof entry === "object") {
 		const text = (entry as { text?: unknown }).text;
-		if (typeof text === "string") return text;
+		if (typeof text === "string") {
+			return text;
+		}
 	}
 	return "";
 }
@@ -79,14 +83,20 @@ export function injectBillingHeader(
 	payload: unknown,
 	ctx: BillingContext = { device: null },
 ): AnthropicPayload | undefined {
-	if (!payload || typeof payload !== "object") return undefined;
+	if (!payload || typeof payload !== "object") {
+		return undefined;
+	}
 
 	const p = payload as AnthropicPayload;
-	if (!isClaudeModel(p.model)) return undefined;
-	if (!Array.isArray(p.messages)) return undefined;
+	if (!isClaudeModel(p.model)) {
+		return undefined;
+	}
+	if (!Array.isArray(p.messages)) {
+		return undefined;
+	}
 
-	const system: SystemEntry[] = Array.isArray(p.system)
-		? (p.system as SystemEntry[])
+	const system: Array<SystemEntry> = Array.isArray(p.system)
+		? (p.system as Array<SystemEntry>)
 		: [];
 
 	// Already transformed (billing header present): no-op.
@@ -95,7 +105,9 @@ export function injectBillingHeader(
 	}
 	// Only act in OAuth mode, signalled by pi's legacy identity. A plain
 	// API-key request has no such block and passes through unchanged.
-	if (!system.some((e) => entryText(e) === LEGACY_IDENTITY)) return undefined;
+	if (!system.some((e) => entryText(e) === LEGACY_IDENTITY)) {
+		return undefined;
+	}
 
 	const messages = p.messages as Array<{
 		role?: string;

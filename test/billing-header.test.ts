@@ -56,7 +56,7 @@ describe("injectBillingHeader", () => {
 
 		it("is idempotent (does not inject twice)", () => {
 			const once = injectBillingHeader(claudePayload()) as {
-				system: { text: string }[];
+				system: Array<{ text: string }>;
 			};
 			expect(once).toBeDefined();
 			// Running the already-injected payload through again must be a no-op.
@@ -67,7 +67,7 @@ describe("injectBillingHeader", () => {
 	describe("injection + system handling", () => {
 		it("prepends the billing header and swaps the legacy identity for the Agent SDK line", () => {
 			const out = injectBillingHeader(claudePayload()) as {
-				system: { type: string; text: string }[];
+				system: Array<{ type: string; text: string }>;
 			};
 			expect(out.system[0].text.startsWith(BILLING_PREFIX)).toBe(true);
 			expect(out.system[1].text).toBe(AGENT_SDK_IDENTITY);
@@ -77,7 +77,7 @@ describe("injectBillingHeader", () => {
 
 		it("formats the header as cc_version / cc_entrypoint / cch plus prompt and turn stamps", () => {
 			const out = injectBillingHeader(claudePayload()) as {
-				system: { text: string }[];
+				system: Array<{ text: string }>;
 			};
 			const header = out.system[0].text;
 			// Field order matches real 2.1.295 first-party traffic. The cch is a
@@ -91,7 +91,7 @@ describe("injectBillingHeader", () => {
 			const out = injectBillingHeader(claudePayload(), {
 				sessionId: "turn-shape",
 				device: null,
-			}) as { system: { text: string }[] };
+			}) as { system: Array<{ text: string }> };
 			expect(out.system[0].text).toContain("cc_prompt_index=0;");
 			expect(out.system[0].text).toContain("cc_turn_index=1;");
 		});
@@ -99,7 +99,7 @@ describe("injectBillingHeader", () => {
 		it("advances the turn within one prompt and starts a new one per user message", () => {
 			const ctx = { sessionId: "turn-tracking", device: null };
 			const first = injectBillingHeader(claudePayload(), ctx) as {
-				system: { text: string }[];
+				system: Array<{ text: string }>;
 			};
 			// Tool-result continuation: same prompt, next turn.
 			const continuation = injectBillingHeader(
@@ -114,7 +114,7 @@ describe("injectBillingHeader", () => {
 					],
 				}),
 				ctx,
-			) as { system: { text: string }[] };
+			) as { system: Array<{ text: string }> };
 			// A new user text prompt: prompt index advances, prompt id changes.
 			const second = injectBillingHeader(
 				claudePayload({
@@ -125,7 +125,7 @@ describe("injectBillingHeader", () => {
 					],
 				}),
 				ctx,
-			) as { system: { text: string }[] };
+			) as { system: Array<{ text: string }> };
 
 			const idOf = (t: { text: string }) =>
 				t.text.match(/cc_prompt_id=([0-9a-f-]{36});/)?.[1];
@@ -152,8 +152,11 @@ describe("injectBillingHeader", () => {
 				],
 			};
 			const out = injectBillingHeader(payload) as {
-				system: { text: string }[];
-				messages: { role: string; content: { type: string; text: string }[] }[];
+				system: Array<{ text: string }>;
+				messages: Array<{
+					role: string;
+					content: { type: string; text: string }[];
+				}>;
 			};
 			// Only billing header + Agent SDK identity remain in system[].
 			expect(out.system.map((e) => e.text)).toEqual([
@@ -176,16 +179,18 @@ describe("injectBillingHeader", () => {
 				messages: [{ role: "user", content: "Hello there." }],
 			};
 			const out = injectBillingHeader(payload) as {
-				system: { text: string }[];
-				messages: {
+				system: Array<{ text: string }>;
+				messages: Array<{
 					role: string;
 					content: Array<{ type: string; text: string }>;
-				}[];
+				}>;
 			};
 			expect(out.system.length).toBe(2);
 			const firstUser = out.messages.find((m) => m.role === "user");
 			expect(firstUser).toBeDefined();
-			if (!firstUser) return;
+			if (!firstUser) {
+				return;
+			}
 			expect(firstUser.content.map((block) => block.text)).toEqual([
 				"Extra system instructions.",
 				"Hello there.",

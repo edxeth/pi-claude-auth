@@ -2,19 +2,18 @@ import { afterEach, expect, it } from "bun:test";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import {
-	createAssistantMessageEventStream,
-	type AssistantMessage,
-	type Message,
-} from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import type { AssistantMessage, Message } from "@earendil-works/pi-ai";
 import {
 	createAgentSession,
 	DefaultResourceLoader,
-	type ExtensionUIContext,
 	ModelRuntime,
 	SessionManager,
 	SettingsManager,
-	type AgentSession,
+} from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionUIContext,
+	AgentSession,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { registerRetryAfterRefusal } from "../src/retry-refusal.ts";
@@ -42,7 +41,9 @@ async function createSession() {
 	});
 	await runtime.setRuntimeApiKey("anthropic", "synthetic-test-key");
 	const model = runtime.getModel("anthropic", "claude-opus-5-5");
-	if (!model) throw new Error("Missing static Claude Opus 5.5 model");
+	if (!model) {
+		throw new Error("Missing static Claude Opus 5.5 model");
+	}
 	const loader = new DefaultResourceLoader({
 		cwd: dir,
 		agentDir: dir,
@@ -83,7 +84,7 @@ async function createSession() {
 		tools: ["fixture_probe"],
 	});
 	resources.push({ session, dir });
-	const requests: Message[][] = [];
+	const requests: Array<Message>[] = [];
 	const responses: Array<"answer" | "tool" | "refusal"> = [];
 	let onRefusal: (() => Promise<void>) | undefined;
 	// Fake only the provider and UI boundaries. Pi owns persistence, dispatch,
@@ -131,14 +132,15 @@ async function createSession() {
 			timestamp: Date.now(),
 		};
 		const stream = createAssistantMessageEventStream();
-		if (refused)
+		if (refused) {
 			stream.push({ type: "error", reason: "error", error: message });
-		else
+		} else {
 			stream.push({
 				type: "done",
 				reason: response === "tool" ? "toolUse" : "stop",
 				message,
 			});
+		}
 		return stream;
 	};
 	// No terminal renderer is involved; only the refusal dialog/editor methods

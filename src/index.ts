@@ -4,17 +4,20 @@ import type {
 	ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
 import {
-	type ClaudeCodeVersionResolution,
-	type ClaudeCodeVersionStatus,
 	initializeClaudeCodeVersion,
 	revalidateClaudeCodeVersion,
+} from "./claude-version.ts";
+import type {
+	ClaudeCodeVersionResolution,
+	ClaudeCodeVersionStatus,
 } from "./claude-version.ts";
 import { initLogger, log } from "./logger.ts";
 import { registerRetryAfterRefusal } from "./retry-refusal.ts";
 import { normalizeTransportError } from "./transport-errors.ts";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { createAnthropicStreamOverlay } from "./anthropic-provider.ts";
-import { type DeviceIdentity, loadClaudeCodeIdentity } from "./device-id.ts";
+import { loadClaudeCodeIdentity } from "./device-id.ts";
+import type { DeviceIdentity } from "./device-id.ts";
 import { FALLBACK_CC_VERSION } from "./signing.ts";
 
 const PROVIDER_ID = "anthropic";
@@ -41,9 +44,13 @@ function showVersionAlert(
 	ctx: ExtensionContext,
 	res: ClaudeCodeVersionResolution,
 ): void {
-	if (ctx.mode !== "tui") return;
+	if (ctx.mode !== "tui") {
+		return;
+	}
 	const alert = buildVersionAlert(res.status);
-	if (!alert) return;
+	if (!alert) {
+		return;
+	}
 	ctx.ui.notify(`${alert.title}\n${alert.message}`, alert.kind);
 }
 
@@ -111,10 +118,11 @@ export function createClaudeAuthExtension(
 		const anthropic = builtinProviders().find(
 			(provider) => provider.id === PROVIDER_ID,
 		);
-		if (!anthropic)
+		if (!anthropic) {
 			throw new Error(
 				"pi-claude-auth could not load pi's built-in Anthropic provider",
 			);
+		}
 		// The cast is a type-identity artifact, not a contract change: bun nests a
 		// second pi-ai copy under pi-agent-core, so the two AssistantMessageEventStream
 		// declarations never unify structurally. At runtime the overlay is plain data
@@ -134,7 +142,9 @@ export function createClaudeAuthExtension(
 		// silent). No credential work here: pi already loaded auth.json and prefers
 		// the OAuth token over ANTHROPIC_API_KEY.
 		pi.on("session_start", (event, ctx) => {
-			if (event.reason !== "startup") return;
+			if (event.reason !== "startup") {
+				return;
+			}
 			showVersionAlert(ctx, versionResolution);
 			// Long-lived sessions refresh the cached version in the background.
 			// Headless (print) runs serve the cache as-is: a pending fetch would

@@ -81,13 +81,21 @@ async function readCachedVersion(): Promise<CachedClaudeCodeVersion | null> {
 
 async function readStateFile(): Promise<CachedClaudeCodeVersion | null> {
 	try {
-		const raw = await readFile(getStatePath(), "utf-8");
+		const raw = await readFile(getStatePath(), "utf8");
 		const entry = (JSON.parse(raw) as Partial<StateFile> | null)?.claudeCode;
-		if (!entry || !isValidSemver(entry.version)) return null;
-		if (!isCachedVersionSource(entry.source)) return null;
+		if (!entry || !isValidSemver(entry.version)) {
+			return null;
+		}
+		if (!isCachedVersionSource(entry.source)) {
+			return null;
+		}
 		const updatedAt =
-			typeof entry.updatedAt === "string" ? Date.parse(entry.updatedAt) : NaN;
-		if (Number.isNaN(updatedAt)) return null;
+			typeof entry.updatedAt === "string"
+				? Date.parse(entry.updatedAt)
+				: Number.NaN;
+		if (Number.isNaN(updatedAt)) {
+			return null;
+		}
 		return { version: entry.version, updatedAt, source: entry.source };
 	} catch {
 		return null;
@@ -109,7 +117,9 @@ function serializeState(entry: CachedClaudeCodeVersion): string {
 function prepareStatePath(): string {
 	const path = getStatePath();
 	const dir = dirname(path);
-	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
+	if (!existsSync(dir)) {
+		mkdirSync(dir, { recursive: true, mode: 0o700 });
+	}
 	return path;
 }
 
@@ -126,11 +136,13 @@ async function writeCachedVersion(
 		tmp,
 		serializeState({ version, source, updatedAt: Date.now() }),
 		{
-			encoding: "utf-8",
+			encoding: "utf8",
 			mode: 0o600,
 		},
 	);
-	if (process.platform !== "win32") chmodSync(tmp, 0o600);
+	if (process.platform !== "win32") {
+		chmodSync(tmp, 0o600);
+	}
 	await rename(tmp, path);
 }
 
@@ -145,19 +157,23 @@ async function writeCachedVersion(
  */
 async function migrateLegacyCache(): Promise<void> {
 	const legacyPath = join(getPiAgentDir(), LEGACY_CACHE_FILE);
-	if (!existsSync(legacyPath)) return;
+	if (!existsSync(legacyPath)) {
+		return;
+	}
 	const legacy = await readLegacyCache(legacyPath);
 	if (legacy) {
 		const path = prepareStatePath();
 		try {
 			await writeFile(path, serializeState(legacy), {
-				encoding: "utf-8",
+				encoding: "utf8",
 				mode: 0o600,
 				flag: "wx",
 			});
-			if (process.platform !== "win32") chmodSync(path, 0o600);
-		} catch (err) {
-			if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+			if (process.platform !== "win32") {
+				chmodSync(path, 0o600);
+			}
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
 		}
 	}
 	await rm(legacyPath, { force: true });
@@ -169,13 +185,17 @@ async function readLegacyCache(
 	path: string,
 ): Promise<CachedClaudeCodeVersion | null> {
 	try {
-		const parsed = JSON.parse(await readFile(path, "utf-8")) as {
+		const parsed = JSON.parse(await readFile(path, "utf8")) as {
 			version?: unknown;
 			fetchedAt?: unknown;
 			source?: unknown;
 		} | null;
-		if (!parsed || !isValidSemver(parsed.version)) return null;
-		if (typeof parsed.fetchedAt !== "number") return null;
+		if (!parsed || !isValidSemver(parsed.version)) {
+			return null;
+		}
+		if (typeof parsed.fetchedAt !== "number") {
+			return null;
+		}
 		return {
 			version: parsed.version,
 			updatedAt: parsed.fetchedAt,
@@ -194,7 +214,9 @@ async function fetchLatestVersion(): Promise<string | null> {
 			headers: { accept: "application/json" },
 			signal: controller.signal,
 		});
-		if (!response.ok) return null;
+		if (!response.ok) {
+			return null;
+		}
 		const json = (await response.json()) as RegistryLatestResponse;
 		return isValidSemver(json.version) ? json.version : null;
 	} catch {
@@ -215,7 +237,9 @@ async function fetchLatestVersion(): Promise<string | null> {
  */
 export async function revalidateClaudeCodeVersion(): Promise<void> {
 	const latest = await fetchLatestVersion();
-	if (!latest) return;
+	if (!latest) {
+		return;
+	}
 	setDiscoveredCliVersion(latest);
 	await writeCachedVersion(latest, "npm").catch(() => {});
 	log("claude_code_version", { version: latest, source: "npm_background" });
@@ -239,9 +263,9 @@ export async function revalidateClaudeCodeVersion(): Promise<void> {
  */
 export async function initializeClaudeCodeVersion(): Promise<ClaudeCodeVersionResolution> {
 	// The cache is optional: a failed migration only costs a fresh npm lookup.
-	await migrateLegacyCache().catch((err) => {
+	await migrateLegacyCache().catch((error) => {
 		log("legacy_cache_migration_error", {
-			error: err instanceof Error ? err.message : String(err),
+			error: error instanceof Error ? error.message : String(error),
 		});
 	});
 

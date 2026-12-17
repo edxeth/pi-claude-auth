@@ -44,11 +44,13 @@ export function initLogger(options?: { stream?: Writable }): void {
 	if (!existsSync(dir)) {
 		mkdirSync(dir, { recursive: true });
 	}
-	writeFileSync(logFilePath, "", "utf-8");
+	writeFileSync(logFilePath, "", "utf8");
 }
 
 export function log(event: string, data?: Record<string, unknown>): void {
-	if (mode === "disabled") return;
+	if (mode === "disabled") {
+		return;
+	}
 
 	const entry = {
 		ts: new Date().toISOString(),
@@ -58,7 +60,7 @@ export function log(event: string, data?: Record<string, unknown>): void {
 	const line = `${JSON.stringify(entry)}\n`;
 
 	if (mode === "file" && logFilePath) {
-		appendFileSync(logFilePath, line, "utf-8");
+		appendFileSync(logFilePath, line, "utf8");
 	} else if (mode === "stream" && logStream) {
 		logStream.write(line);
 	}
@@ -71,7 +73,9 @@ function closeLogger(): void {
 }
 
 function redactValue(key: string, value: unknown): unknown {
-	if (typeof value !== "string") return value;
+	if (typeof value !== "string") {
+		return value;
+	}
 
 	if (key === "refreshToken" || key === "x-api-key") {
 		return "REDACTED";

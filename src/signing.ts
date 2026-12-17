@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import { CCH_PLACEHOLDER } from "./cch.ts";
-import { TURN_ORIGIN, type TurnStamp } from "./turn.ts";
+import { TURN_ORIGIN } from "./turn.ts";
+import type { TurnStamp } from "./turn.ts";
 
 // Salt used in Claude Code's cc_version prompt fingerprint:
 // sha256("59cf53e54c78" + chars[4,7,20] of first user text + semver)[:3].
@@ -67,11 +68,15 @@ interface Message {
  * Claude Code's billing-header prompt selection: first user message, then all of
  * its text blocks concatenated. Used only for the cc_version fingerprint.
  */
-function extractFirstUserMessageText(messages: Message[]): string {
+function extractFirstUserMessageText(messages: Array<Message>): string {
 	const userMsg = messages.find((m) => m.role === "user");
-	if (!userMsg) return "";
+	if (!userMsg) {
+		return "";
+	}
 	const content = userMsg.content;
-	if (typeof content === "string") return content;
+	if (typeof content === "string") {
+		return content;
+	}
 	if (Array.isArray(content)) {
 		return content
 			.filter((b) => b.type === "text")
@@ -109,7 +114,7 @@ function computeVersionSuffix(messageText: string, version: string): string {
  * over the exact bytes that go on the wire, not a pre-serialization guess.
  */
 export function buildBillingHeaderValue(
-	messages: Message[],
+	messages: Array<Message>,
 	version: string,
 	entrypoint: string,
 	turn: TurnStamp,

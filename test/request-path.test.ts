@@ -3,10 +3,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Context, Provider } from "@earendil-works/pi-ai";
-import {
-	type ExtensionAPI,
-	type ProviderConfig,
-	ModelRuntime,
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
 import type { DeviceIdentity } from "../src/device-id.ts";
 import { createClaudeAuthExtension } from "../src/index.ts";
@@ -38,7 +38,7 @@ interface CapturedRequest {
 
 const originalFetch = globalThis.fetch;
 
-function stubFetch(captured: CapturedRequest[]): typeof fetch {
+function stubFetch(captured: Array<CapturedRequest>): typeof fetch {
 	return (async (input: unknown, init?: RequestInit) => {
 		captured.push({
 			url: String(input),
@@ -63,7 +63,7 @@ function stubFetch(captured: CapturedRequest[]): typeof fetch {
 }
 
 /** A transport that answers every request with a short successful stream. */
-function successfulSseFetch(captured: CapturedRequest[]): typeof fetch {
+function successfulSseFetch(captured: Array<CapturedRequest>): typeof fetch {
 	const event = (type: string, fields: Record<string, unknown> = {}) =>
 		`event: ${type}\ndata: ${JSON.stringify({ type, ...fields })}\n\n`;
 	return (async (input: unknown, init?: RequestInit) => {
@@ -116,7 +116,7 @@ function successfulSseFetch(captured: CapturedRequest[]): typeof fetch {
 describe("request behavior under the registered overlay", () => {
 	let dir: string;
 	let runtime: ModelRuntime;
-	let captured: CapturedRequest[];
+	let captured: Array<CapturedRequest>;
 
 	beforeEach(async () => {
 		dir = mkdtempSync(join(tmpdir(), "pi-claude-auth-request-"));
@@ -142,7 +142,7 @@ describe("request behavior under the registered overlay", () => {
 				if (typeof nameOrProvider === "string") {
 					runtime.registerProvider(nameOrProvider, config as never);
 				} else {
-					runtime.registerNativeProvider(nameOrProvider as never);
+					runtime.registerNativeProvider(nameOrProvider);
 				}
 			},
 			on() {},
@@ -179,15 +179,19 @@ describe("request behavior under the registered overlay", () => {
 		const model = runtime
 			.getModels("anthropic")
 			.find((entry) => entry.id === "claude-haiku-4-5");
-		if (!model) throw new Error("static anthropic model missing");
+		if (!model) {
+			throw new Error("static anthropic model missing");
+		}
 		const stream = runtime.streamSimple(model, context(), {
 			apiKey,
 			sessionId,
 			maxRetries: 0,
-		} as never);
+		});
 		await stream.result().catch(() => undefined); // the 500 stub errors the stream; the request is what we assert on
 		const request = captured[0];
-		if (!request) throw new Error("no request reached the transport");
+		if (!request) {
+			throw new Error("no request reached the transport");
+		}
 		return request;
 	}
 
@@ -241,7 +245,9 @@ describe("request behavior under the registered overlay", () => {
 		const model = runtime
 			.getModels("anthropic")
 			.find((entry) => entry.id === "claude-haiku-4-5");
-		if (!model) throw new Error("static anthropic model missing");
+		if (!model) {
+			throw new Error("static anthropic model missing");
+		}
 		const messages: Context["messages"] = [
 			{
 				role: "user",
@@ -253,12 +259,12 @@ describe("request behavior under the registered overlay", () => {
 			const reply = await runtime
 				.streamSimple(
 					model,
-					{ systemPrompt: "You are a helpful assistant.", messages } as Context,
+					{ systemPrompt: "You are a helpful assistant.", messages },
 					{
 						apiKey: OAUTH_TOKEN,
 						sessionId: "req-path-threads",
 						maxRetries: 0,
-					} as never,
+					},
 				)
 				.result();
 			expect(reply.stopReason).toBe("stop");
@@ -273,7 +279,7 @@ describe("request behavior under the registered overlay", () => {
 		captured.forEach((request, index) => {
 			const body = JSON.parse(request.body) as {
 				system?: Array<{ text?: string }>;
-				messages: unknown[];
+				messages: Array<unknown>;
 				thread?: { type?: string };
 			};
 			expect(body.thread?.type).not.toBe("continue");

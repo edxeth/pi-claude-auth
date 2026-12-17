@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import type { Api, Context, Model, Provider } from "@earendil-works/pi-ai";
+import type { Api, Model, Provider } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
-import {
-	type ExtensionAPI,
-	type ProviderConfig,
-	ModelRuntime,
+import { ModelRuntime } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
 import loadExtension from "../src/index.ts";
 
@@ -33,8 +33,9 @@ const STATIC_MODEL_ID = (() => {
 	const id = builtinProviders()
 		.find((provider) => provider.id === "anthropic")
 		?.getModels()[0]?.id;
-	if (!id)
+	if (!id) {
 		throw new Error("pi-ai's built-in anthropic provider lists no models");
+	}
 	return id;
 })();
 
@@ -48,9 +49,9 @@ function catalogOnlyModel(): Model<Api> {
 		reasoning: true,
 		input: ["text"],
 		cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
-		contextWindow: 200000,
-		maxTokens: 64000,
-	} as Model<Api>;
+		contextWindow: 200_000,
+		maxTokens: 64_000,
+	};
 }
 
 /**
@@ -68,7 +69,7 @@ function makeRuntimePi(runtime: ModelRuntime) {
 			if (typeof nameOrProvider === "string") {
 				runtime.registerProvider(nameOrProvider, config as never);
 			} else {
-				runtime.registerNativeProvider(nameOrProvider as never);
+				runtime.registerNativeProvider(nameOrProvider);
 			}
 		},
 		on() {},
