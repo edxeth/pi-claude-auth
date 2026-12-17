@@ -43,7 +43,7 @@ All of this applies only to your subscription (OAuth) login; plain API-key reque
 
 ### Staying on the current version
 
-Anthropic rejects the header if the version does not match a real Claude Code release, so the extension looks up the newest release on npm at startup and caches it in `~/.pi/agent/claude-code-version.json`.
+Anthropic rejects the header if the version does not match a real Claude Code release, so the extension looks up the newest release on npm at startup and caches it in `~/.pi/agent/pi-claude-auth.json` (under `claudeCode`; the directory follows `PI_CODING_AGENT_DIR` and `--agent-dir`). On the next start, an old `claude-code-version.json` from earlier versions is deleted. Its version is copied into `pi-claude-auth.json` first, unless that file already exists or the old file holds no valid version.
 
 If npm is unreachable, it falls back to that cache and shows a yellow notification. With no cache to fall back on, it uses a built-in version and shows a red notification, which means requests may be rejected or billed as extra usage. These notifications do not interrupt typing or session startup. Offline runs stay quiet.
 

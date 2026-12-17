@@ -1,5 +1,5 @@
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
-import { readFile, rename, writeFile } from "node:fs/promises";
+import { readFile, rename, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { log } from "./logger.ts";
 import { getPiAgentDir } from "./paths.ts";
@@ -7,7 +7,10 @@ import { FALLBACK_CC_VERSION, setDiscoveredCliVersion } from "./signing.ts";
 
 const REGISTRY_LATEST_URL =
 	"https://registry.npmjs.org/@anthropic-ai%2fclaude-code/latest";
-const CACHE_FILE = "claude-code-version.json";
+/** The extension's state file in pi's agent dir. */
+const STATE_FILE = "pi-claude-auth.json";
+/** The old cache file name, replaced by STATE_FILE on the first run that finds it. */
+const LEGACY_CACHE_FILE = "claude-code-version.json";
 const FETCH_TIMEOUT_MS = 2500;
 
 export type ClaudeCodeVersionStatus =
@@ -24,10 +27,26 @@ export interface ClaudeCodeVersionResolution {
 	cachedAt?: number;
 }
 
+type CachedVersionSource = "npm" | "env";
+
 interface CachedClaudeCodeVersion {
 	version: string;
-	fetchedAt: number;
-	source: "npm" | "env" | "fallback";
+	/** Epoch ms of the last write. */
+	updatedAt: number;
+	source: CachedVersionSource;
+}
+
+/**
+ * On-disk shape of STATE_FILE, e.g.
+ * `{ "claudeCode": { "version": "2.1.351", "source": "npm", "updatedAt": "2026-12-17T09:00:00.000Z" } }`.
+ */
+interface StateFile {
+	claudeCode: {
+		version: string;
+		source: CachedVersionSource;
+		/** ISO 8601 timestamp of the last write. */
+		updatedAt: string;
+	};
 }
 
 interface RegistryLatestResponse {
@@ -41,45 +60,120 @@ function isValidSemver(value: unknown): value is string {
 	);
 }
 
-function getCachePath(): string {
-	return join(getPiAgentDir(), CACHE_FILE);
+function getStatePath(): string {
+	return join(getPiAgentDir(), STATE_FILE);
 }
 
+function isCachedVersionSource(value: unknown): value is CachedVersionSource {
+	return value === "npm" || value === "env";
+}
+
+/**
+ * The cached version: STATE_FILE, else a legacy file that is still there
+ * because its migration could not write STATE_FILE (e.g. a read-only dir).
+ */
 async function readCachedVersion(): Promise<CachedClaudeCodeVersion | null> {
+	return (
+		(await readStateFile()) ??
+		(await readLegacyCache(join(getPiAgentDir(), LEGACY_CACHE_FILE)))
+	);
+}
+
+async function readStateFile(): Promise<CachedClaudeCodeVersion | null> {
 	try {
-		const raw = await readFile(getCachePath(), "utf-8");
-		const parsed = JSON.parse(raw) as Partial<CachedClaudeCodeVersion>;
-		if (!isValidSemver(parsed.version)) return null;
-		if (typeof parsed.fetchedAt !== "number") return null;
-		return {
-			version: parsed.version,
-			fetchedAt: parsed.fetchedAt,
-			source:
-				parsed.source === "npm" || parsed.source === "env"
-					? parsed.source
-					: "fallback",
-		};
+		const raw = await readFile(getStatePath(), "utf-8");
+		const entry = (JSON.parse(raw) as Partial<StateFile> | null)?.claudeCode;
+		if (!entry || !isValidSemver(entry.version)) return null;
+		if (!isCachedVersionSource(entry.source)) return null;
+		const updatedAt =
+			typeof entry.updatedAt === "string" ? Date.parse(entry.updatedAt) : NaN;
+		if (Number.isNaN(updatedAt)) return null;
+		return { version: entry.version, updatedAt, source: entry.source };
 	} catch {
 		return null;
 	}
 }
 
-async function writeCachedVersion(version: string, source: "npm" | "env") {
-	const path = getCachePath();
+function serializeState(entry: CachedClaudeCodeVersion): string {
+	const body: StateFile = {
+		claudeCode: {
+			version: entry.version,
+			source: entry.source,
+			updatedAt: new Date(entry.updatedAt).toISOString(),
+		},
+	};
+	return JSON.stringify(body, null, 2);
+}
+
+/** Create the agent dir if needed and return STATE_FILE's path. */
+function prepareStatePath(): string {
+	const path = getStatePath();
 	const dir = dirname(path);
 	if (!existsSync(dir)) mkdirSync(dir, { recursive: true, mode: 0o700 });
-	const tmp = join(dir, `.${CACHE_FILE}.tmp-${process.pid}-${Date.now()}`);
-	const body: CachedClaudeCodeVersion = {
-		version,
-		fetchedAt: Date.now(),
-		source,
-	};
-	await writeFile(tmp, JSON.stringify(body, null, 2), {
+	return path;
+}
+
+async function writeCachedVersion(version: string, source: CachedVersionSource) {
+	const path = prepareStatePath();
+	const tmp = join(dirname(path), `.${STATE_FILE}.tmp-${process.pid}-${Date.now()}`);
+	await writeFile(tmp, serializeState({ version, source, updatedAt: Date.now() }), {
 		encoding: "utf-8",
 		mode: 0o600,
 	});
 	if (process.platform !== "win32") chmodSync(tmp, 0o600);
 	await rename(tmp, path);
+}
+
+/**
+ * Replace the legacy `claude-code-version.json` with STATE_FILE. A valid
+ * legacy version seeds STATE_FILE only when that does not exist yet, so the
+ * first run after the upgrade neither waits on npm nor loses an offline
+ * cache. The seed uses an exclusive create, so a STATE_FILE that another pi
+ * process wrote meanwhile is never overwritten. The legacy file is deleted
+ * once STATE_FILE exists or the legacy file holds nothing usable; when the
+ * seed write fails, it stays and readCachedVersion keeps reading it.
+ */
+async function migrateLegacyCache(): Promise<void> {
+	const legacyPath = join(getPiAgentDir(), LEGACY_CACHE_FILE);
+	if (!existsSync(legacyPath)) return;
+	const legacy = await readLegacyCache(legacyPath);
+	if (legacy) {
+		const path = prepareStatePath();
+		try {
+			await writeFile(path, serializeState(legacy), {
+				encoding: "utf-8",
+				mode: 0o600,
+				flag: "wx",
+			});
+			if (process.platform !== "win32") chmodSync(path, 0o600);
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== "EEXIST") throw err;
+		}
+	}
+	await rm(legacyPath, { force: true });
+	log("legacy_cache_removed", { path: legacyPath });
+}
+
+/** Read the legacy `{ version, fetchedAt, source }` file; null when unusable. */
+async function readLegacyCache(
+	path: string,
+): Promise<CachedClaudeCodeVersion | null> {
+	try {
+		const parsed = JSON.parse(await readFile(path, "utf-8")) as {
+			version?: unknown;
+			fetchedAt?: unknown;
+			source?: unknown;
+		} | null;
+		if (!parsed || !isValidSemver(parsed.version)) return null;
+		if (typeof parsed.fetchedAt !== "number") return null;
+		return {
+			version: parsed.version,
+			updatedAt: parsed.fetchedAt,
+			source: isCachedVersionSource(parsed.source) ? parsed.source : "npm",
+		};
+	} catch {
+		return null;
+	}
 }
 
 async function fetchLatestVersion(): Promise<string | null> {
@@ -134,6 +228,13 @@ export async function revalidateClaudeCodeVersion(): Promise<void> {
  * intentional and not flagged; only live fetch failures are surfaced.
  */
 export async function initializeClaudeCodeVersion(): Promise<ClaudeCodeVersionResolution> {
+	// The cache is optional: a failed migration only costs a fresh npm lookup.
+	await migrateLegacyCache().catch((err) => {
+		log("legacy_cache_migration_error", {
+			error: err instanceof Error ? err.message : String(err),
+		});
+	});
+
 	const envVersion = process.env.ANTHROPIC_CLI_VERSION;
 	if (isValidSemver(envVersion)) {
 		setDiscoveredCliVersion(envVersion);
@@ -153,7 +254,7 @@ export async function initializeClaudeCodeVersion(): Promise<ClaudeCodeVersionRe
 			return {
 				version: cached.version,
 				status: "cache-offline",
-				cachedAt: cached.fetchedAt,
+				cachedAt: cached.updatedAt,
 			};
 		}
 		setDiscoveredCliVersion(FALLBACK_CC_VERSION);
@@ -174,7 +275,7 @@ export async function initializeClaudeCodeVersion(): Promise<ClaudeCodeVersionRe
 		return {
 			version: cached.version,
 			status: "cache",
-			cachedAt: cached.fetchedAt,
+			cachedAt: cached.updatedAt,
 		};
 	}
 

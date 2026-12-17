@@ -30,8 +30,10 @@ Verified byte-for-byte against real Claude Code 2.1.295 first-party traffic
   account_uuid / session_id; device id and account uuid come from
   `~/.claude.json` (`userID`, `oauthAccount.accountUuid`), omitted when the
   file is absent — `src/device-id.ts`.
-- Version: resolved from npm `@anthropic-ai/claude-code/latest`, cached in
-  `~/.pi/agent/claude-code-version.json`; `FALLBACK_CC_VERSION` in
+- Version: resolved from npm `@anthropic-ai/claude-code/latest`, cached as
+  `claudeCode` in `pi-claude-auth.json` under pi's agent dir (the legacy
+  `claude-code-version.json` is migrated and deleted by
+  `migrateLegacyCache` in `src/claude-version.ts`); `FALLBACK_CC_VERSION` in
   `src/signing.ts` must name a real release.
 
 ## Verification
