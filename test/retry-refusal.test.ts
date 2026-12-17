@@ -538,6 +538,25 @@ function sessionWithout(method: "branch" | "resetLeaf"): SessionManager {
 	return session;
 }
 
+/**
+ * A real SessionManager whose leaf-moving method is a getter that hands out
+ * the unbound prototype method on its first read only, counting reads.
+ */
+function sessionWithOneShot(
+	method: "branch" | "resetLeaf",
+	reads: { count: number },
+): SessionManager {
+	const session = SessionManager.inMemory();
+	const unbound = SessionManager.prototype[method];
+	Object.defineProperty(session, method, {
+		get() {
+			reads.count += 1;
+			return reads.count === 1 ? unbound : undefined;
+		},
+	});
+	return session;
+}
+
 describe("refusal detection", () => {
 	it("handles Anthropic Fable 5-family and Opus 5-family classifier refusals", () => {
 		expect(shouldHandleRefusal(fableRefusal)).toBe(true);
@@ -952,6 +971,44 @@ describe("interactive refusal handling", () => {
 			parentId: null,
 			customType: "claude-refusal-branch",
 		});
+	});
+
+	it("reads the branch method once and calls it on the session manager", async () => {
+		// Regression: the rewind probed sessionManager.branch before reading it
+		// again for the call; baseline read it once, inside the guarded call.
+		const reads = { count: 0 };
+		const harness = createHarness({
+			action: "edit",
+			mode: "rpc",
+			session: sessionWithOneShot("branch", reads),
+		});
+
+		await harness.refuse();
+
+		expect(reads.count).toBe(1);
+		expect(harness.notifications).toEqual([]);
+		expect(
+			harness.session
+				.buildSessionContext()
+				.messages.map((message) => message.role),
+		).toEqual(["user"]);
+	});
+
+	it("reads the resetLeaf method once and calls it on the session manager", async () => {
+		// Regression: same single read for the rewind to before the root.
+		const reads = { count: 0 };
+		const harness = createHarness({
+			action: "edit",
+			mode: "rpc",
+			trigger: "user",
+			session: sessionWithOneShot("resetLeaf", reads),
+		});
+
+		await harness.refuse();
+
+		expect(reads.count).toBe(1);
+		expect(harness.notifications).toEqual([]);
+		expect(harness.session.buildSessionContext().messages).toEqual([]);
 	});
 
 	it("leaves the refused branch unchanged when the menu is cancelled", async () => {

@@ -2,7 +2,6 @@ import type {
 	AgentEndEvent,
 	ExtensionAPI,
 	ExtensionContext,
-	SessionManager,
 } from "@earendil-works/pi-coding-agent";
 import { VERSION } from "@earendil-works/pi-coding-agent";
 
@@ -300,43 +299,36 @@ function refusalTriggerId(
 type ReadonlySessionManager = ExtensionContext["sessionManager"];
 
 // Pi types `ctx.sessionManager` read-only but passes its SessionManager, which
-// can move the leaf. Each rewind probes and calls only the method it needs;
-// a missing method throws like the plain method call it replaces.
-
-function hasResetLeaf(
-	sessionManager: ReadonlySessionManager,
-): sessionManager is ReadonlySessionManager &
-	Pick<SessionManager, "resetLeaf"> {
-	return (
-		"resetLeaf" in sessionManager &&
-		typeof sessionManager.resetLeaf === "function"
-	);
+// can move the leaf. The leaf-moving methods are read as unchecked fields.
+interface LeafMethods {
+	readonly branch?: unknown;
+	readonly resetLeaf?: unknown;
 }
 
-function hasBranch(
-	sessionManager: ReadonlySessionManager,
-): sessionManager is ReadonlySessionManager & Pick<SessionManager, "branch"> {
-	return (
-		"branch" in sessionManager && typeof sessionManager.branch === "function"
-	);
-}
-
-/** Move the session leaf to `targetId` (null: before the root). Throws on failure. */
+/**
+ * Move the session leaf to `targetId` (null: before the root). Reads only the
+ * method it needs, once, and calls it on the session manager, like the plain
+ * `sessionManager.branch(targetId)` call. Throws when it is not a function.
+ */
 function moveLeaf(
 	sessionManager: ReadonlySessionManager,
 	targetId: string | null,
 ): void {
+	const manager: object = sessionManager;
+	const methods: LeafMethods = manager;
 	if (targetId === null) {
-		if (!hasResetLeaf(sessionManager)) {
+		const resetLeaf = methods.resetLeaf;
+		if (typeof resetLeaf !== "function") {
 			throw new TypeError("sessionManager.resetLeaf is not a function");
 		}
-		sessionManager.resetLeaf();
+		resetLeaf.call(manager);
 		return;
 	}
-	if (!hasBranch(sessionManager)) {
+	const branch = methods.branch;
+	if (typeof branch !== "function") {
 		throw new TypeError("sessionManager.branch is not a function");
 	}
-	sessionManager.branch(targetId);
+	branch.call(manager, targetId);
 }
 
 export function registerRetryAfterRefusal(
