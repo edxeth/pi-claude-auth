@@ -9,6 +9,8 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Type } from "typebox";
+import type { Static, TSchema } from "typebox";
 import {
 	initializeClaudeCodeVersion,
 	revalidateClaudeCodeVersion,
@@ -20,6 +22,8 @@ import {
 	getEntrypoint,
 	setDiscoveredCliVersion,
 } from "../src/signing.ts";
+import { fakeFetch } from "./helpers/fake-fetch.ts";
+import { parseJson } from "./helpers/shape.ts";
 
 const originalFetch = globalThis.fetch;
 
@@ -43,8 +47,24 @@ function withLegacyCache(dir: string, body: string) {
 	writeFileSync(join(dir, LEGACY_CACHE_FILE), body);
 }
 
-function readState(dir: string): unknown {
-	return JSON.parse(readFileSync(join(dir, STATE_FILE), "utf8"));
+/** Any state file: every field may be missing, as in a hand-edited file. */
+const AnyState = Type.Object({
+	claudeCode: Type.Optional(
+		Type.Object({ version: Type.Optional(Type.String()) }),
+	),
+});
+
+/** The state file as the resolver writes it. */
+const WrittenState = Type.Object({
+	claudeCode: Type.Object({
+		version: Type.String(),
+		source: Type.String(),
+		updatedAt: Type.String(),
+	}),
+});
+
+function readState<const T extends TSchema>(dir: string, schema: T): Static<T> {
+	return parseJson(schema, readFileSync(join(dir, STATE_FILE), "utf8"));
 }
 
 /** claudeCode.version in the new file, or null when the file is missing or has none. */
@@ -52,17 +72,93 @@ function storedVersion(dir: string): string | null {
 	if (!existsSync(join(dir, STATE_FILE))) {
 		return null;
 	}
-	const state = readState(dir) as { claudeCode?: { version?: string } };
-	return state.claudeCode?.version ?? null;
+	return readState(dir, AnyState).claudeCode?.version ?? null;
 }
 
 function failOnFetch(): () => boolean {
 	let fetched = false;
-	globalThis.fetch = (async () => {
+	globalThis.fetch = fakeFetch(async () => {
 		fetched = true;
 		return new Response("nope", { status: 500 });
-	}) as typeof fetch;
+	});
 	return () => fetched;
+}
+
+/** A registry whose latest-version endpoint answers with `version`. */
+function npmReturns(version: string): typeof fetch {
+	return fakeFetch(
+		async () =>
+			new Response(JSON.stringify({ version }), {
+				status: 200,
+				headers: { "content-type": "application/json" },
+			}),
+	);
+}
+
+// The migration matrix below enumerates these states for both files and every
+// resolution mode.
+const FILE_STATES = ["absent", "valid", "invalid"] as const;
+const MODES = ["env", "offline", "online"] as const;
+type FileState = (typeof FILE_STATES)[number];
+type Mode = (typeof MODES)[number];
+
+function arrangeLegacyFile(dir: string, state: FileState): void {
+	if (state === "valid") {
+		withLegacyCache(
+			dir,
+			JSON.stringify({
+				version: "5.5.5",
+				fetchedAt: Date.now(),
+				source: "npm",
+			}),
+		);
+	} else if (state === "invalid") {
+		withLegacyCache(dir, "{not json");
+	}
+}
+
+function arrangeStateFile(dir: string, state: FileState): void {
+	if (state === "valid") {
+		withCache(dir, "7.7.7");
+	} else if (state === "invalid") {
+		writeFileSync(join(dir, STATE_FILE), '{"claudeCode":{}}');
+	}
+}
+
+function arrangeMode(mode: Mode): void {
+	if (mode === "env") {
+		process.env.ANTHROPIC_CLI_VERSION = "3.3.3";
+	} else if (mode === "offline") {
+		process.env.PI_OFFLINE = "1";
+	}
+}
+
+/** The cached version that wins: the new file, else a legacy seed when the new file is absent. */
+function cachedVersion(legacy: FileState, state: FileState): string | null {
+	if (state === "valid") {
+		return "7.7.7";
+	}
+	return legacy === "valid" && state === "absent" ? "5.5.5" : null;
+}
+
+/**
+ * Version precedence: env, cache, then npm online or the built-in fallback
+ * offline. Offline resolution stores nothing new, so only a cached version
+ * remains in the new file.
+ */
+function expectedMigration(
+	legacy: FileState,
+	state: FileState,
+	mode: Mode,
+): { version: string; stored: string | null } {
+	const cached = cachedVersion(legacy, state);
+	if (mode === "env") {
+		return { version: "3.3.3", stored: "3.3.3" };
+	}
+	if (mode === "offline") {
+		return { version: cached ?? FALLBACK_CC_VERSION, stored: cached };
+	}
+	return { version: cached ?? "9.9.9", stored: cached ?? "9.9.9" };
 }
 
 describe("initializeClaudeCodeVersion", () => {
@@ -95,22 +191,14 @@ describe("initializeClaudeCodeVersion", () => {
 
 	it("ignores an invalid ANTHROPIC_CLI_VERSION (falls through to npm)", async () => {
 		process.env.ANTHROPIC_CLI_VERSION = "not-a-version";
-		globalThis.fetch = (async () =>
-			new Response(JSON.stringify({ version: "9.9.9" }), {
-				status: 200,
-				headers: { "content-type": "application/json" },
-			})) as typeof fetch;
+		globalThis.fetch = npmReturns("9.9.9");
 		const res = await initializeClaudeCodeVersion();
 		expect(res.version).toBe("9.9.9");
 		expect(res.status).toBe("npm");
 	});
 
 	it("returns 'npm' when the registry responds", async () => {
-		globalThis.fetch = (async () =>
-			new Response(JSON.stringify({ version: "8.8.8" }), {
-				status: 200,
-				headers: { "content-type": "application/json" },
-			})) as typeof fetch;
+		globalThis.fetch = npmReturns("8.8.8");
 		const res = await initializeClaudeCodeVersion();
 		expect(res.version).toBe("8.8.8");
 		expect(res.status).toBe("npm");
@@ -118,25 +206,17 @@ describe("initializeClaudeCodeVersion", () => {
 
 	it("returns the cache immediately with status 'cache' without fetching", async () => {
 		withCache(dir, "7.7.7");
-		let fetched = false;
-		globalThis.fetch = (async () => {
-			fetched = true;
-			return new Response("nope", { status: 500 });
-		}) as typeof fetch;
+		const fetched = failOnFetch();
 		const res = await initializeClaudeCodeVersion();
 		expect(res.version).toBe("7.7.7");
 		expect(res.status).toBe("cache");
 		expect(res.cachedAt).toBeDefined();
-		expect(fetched).toBe(false);
+		expect(fetched()).toBe(false);
 	});
 
 	it("revalidateClaudeCodeVersion refreshes the discovered version and cache", async () => {
 		withCache(dir, "7.7.7");
-		globalThis.fetch = (async () =>
-			new Response(JSON.stringify({ version: "9.9.9" }), {
-				status: 200,
-				headers: { "content-type": "application/json" },
-			})) as typeof fetch;
+		globalThis.fetch = npmReturns("9.9.9");
 		const res = await initializeClaudeCodeVersion();
 		expect(res.version).toBe("7.7.7");
 		await revalidateClaudeCodeVersion();
@@ -146,9 +226,9 @@ describe("initializeClaudeCodeVersion", () => {
 	});
 
 	it("returns 'fallback-after-fetch-failed' when fetch fails and there is no cache", async () => {
-		globalThis.fetch = (async () => {
+		globalThis.fetch = fakeFetch(async () => {
 			throw new Error("network down");
-		}) as typeof fetch;
+		});
 		const res = await initializeClaudeCodeVersion();
 		expect(res.status).toBe("fallback-after-fetch-failed");
 	});
@@ -163,15 +243,9 @@ describe("initializeClaudeCodeVersion", () => {
 
 	// Requirement: the cache lives in pi-claude-auth.json as claudeCode.{version, source, updatedAt}.
 	it("writes the resolved version to pi-claude-auth.json under claudeCode", async () => {
-		globalThis.fetch = (async () =>
-			new Response(JSON.stringify({ version: "8.8.8" }), {
-				status: 200,
-				headers: { "content-type": "application/json" },
-			})) as typeof fetch;
+		globalThis.fetch = npmReturns("8.8.8");
 		await initializeClaudeCodeVersion();
-		const state = readState(dir) as {
-			claudeCode: { version: string; source: string; updatedAt: string };
-		};
+		const state = readState(dir, WrittenState);
 		expect(state.claudeCode.version).toBe("8.8.8");
 		expect(state.claudeCode.source).toBe("npm");
 		expect(Number.isNaN(Date.parse(state.claudeCode.updatedAt))).toBe(false);
@@ -192,7 +266,7 @@ describe("initializeClaudeCodeVersion", () => {
 		expect(res.cachedAt).toBe(fetchedAt);
 		expect(fetched()).toBe(false);
 		expect(existsSync(join(dir, LEGACY_CACHE_FILE))).toBe(false);
-		expect(readState(dir)).toEqual({
+		expect(readState(dir, WrittenState)).toEqual({
 			claudeCode: {
 				version: "5.5.5",
 				source: "npm",
@@ -205,52 +279,23 @@ describe("initializeClaudeCodeVersion", () => {
 	// legacy file gone, the version picked by precedence (env, new file, legacy seed, then npm or
 	// the built-in fallback), and the new file holding that version whenever one was resolved.
 	// The state space is finite, so it is enumerated instead of sampled.
-	const LEGACY_STATES = ["absent", "valid", "invalid"] as const;
-	const NEW_STATES = ["absent", "valid", "invalid"] as const;
-	const MODES = ["env", "offline", "online"] as const;
-	for (const legacyState of LEGACY_STATES) {
-		for (const newState of NEW_STATES)
-			for (const mode of MODES)
+	for (const legacyState of FILE_STATES) {
+		for (const newState of FILE_STATES) {
+			for (const mode of MODES) {
 				it(`migration: legacy ${legacyState}, new file ${newState}, ${mode}`, async () => {
-					if (legacyState === "valid")
-						withLegacyCache(
-							dir,
-							JSON.stringify({
-								version: "5.5.5",
-								fetchedAt: Date.now(),
-								source: "npm",
-							}),
-						);
-					if (legacyState === "invalid") withLegacyCache(dir, "{not json");
-					if (newState === "valid") withCache(dir, "7.7.7");
-					if (newState === "invalid")
-						writeFileSync(join(dir, STATE_FILE), '{"claudeCode":{}}');
-					if (mode === "env") process.env.ANTHROPIC_CLI_VERSION = "3.3.3";
-					if (mode === "offline") process.env.PI_OFFLINE = "1";
-					globalThis.fetch = (async () =>
-						new Response(JSON.stringify({ version: "9.9.9" }), {
-							status: 200,
-							headers: { "content-type": "application/json" },
-						})) as typeof fetch;
-
-					const cached =
-						newState === "valid"
-							? "7.7.7"
-							: legacyState === "valid" && newState === "absent"
-								? "5.5.5"
-								: null;
-					const expected =
-						mode === "env"
-							? "3.3.3"
-							: (cached ??
-								(mode === "offline" ? FALLBACK_CC_VERSION : "9.9.9"));
-					const expectedStored = mode === "offline" ? cached : expected;
+					arrangeLegacyFile(dir, legacyState);
+					arrangeStateFile(dir, newState);
+					arrangeMode(mode);
+					globalThis.fetch = npmReturns("9.9.9");
+					const expected = expectedMigration(legacyState, newState, mode);
 
 					const res = await initializeClaudeCodeVersion();
-					expect(res.version).toBe(expected);
+					expect(res.version).toBe(expected.version);
 					expect(existsSync(join(dir, LEGACY_CACHE_FILE))).toBe(false);
-					expect(storedVersion(dir)).toBe(expectedStored);
+					expect(storedVersion(dir)).toBe(expected.stored);
 				});
+			}
+		}
 	}
 
 	// Regression: a legacy cache whose migration cannot write the new file still serves the version.
