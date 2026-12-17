@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it } from "bun:test";
-import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
+import {
+	createAssistantMessageEventStream,
+	normalizeContext,
+} from "@earendil-works/pi-ai";
 import type {
 	AnthropicOptions,
 	Api,
-	Context,
 	Model,
 	Provider,
 	SimpleStreamOptions,
@@ -34,7 +36,7 @@ const MODEL: Model<Api> = {
 	maxTokens: 64_000,
 };
 
-const EMPTY_CONTEXT: Context = { messages: [] };
+const EMPTY_CONTEXT = normalizeContext({ messages: [] });
 
 const BUILTIN_ANTHROPIC = (() => {
 	const provider = builtinProviders().find((entry) => entry.id === "anthropic");
