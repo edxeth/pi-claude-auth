@@ -1,4 +1,5 @@
 import type {
+	AgentEndEvent,
 	ExtensionAPI,
 	ExtensionContext,
 	SessionManager,
@@ -243,16 +244,95 @@ function findEntryIdByMessage(
 	return undefined;
 }
 
+type AgentMessage = AgentEndEvent["messages"][number];
+type AssistantMessage = Extract<AgentMessage, { role: "assistant" }>;
+
 function lastAssistantMessage(
-	messages: Array<unknown>,
-): AssistantRefusalCandidate | undefined {
+	messages: ReadonlyArray<AgentMessage>,
+): AssistantMessage | undefined {
 	for (let i = messages.length - 1; i >= 0; i--) {
-		const message = messages[i] as AssistantRefusalCandidate;
+		const message = messages[i];
 		if (message.role === "assistant") {
 			return message;
 		}
 	}
 	return undefined;
+}
+
+/** A refusal that ended the run, with how it reached pi. */
+interface DetectedRefusal {
+	readonly message: AssistantMessage;
+	readonly interruption: Interruption;
+}
+
+function detectRefusal(
+	messages: ReadonlyArray<AgentMessage>,
+): DetectedRefusal | undefined {
+	const message = lastAssistantMessage(messages);
+	const interruption = message ? classifyInterruption(message) : undefined;
+	return message && interruption ? { message, interruption } : undefined;
+}
+
+function notifyWithoutUI(
+	ctx: ExtensionContext,
+	interruption: Interruption,
+	refusedModelName: string,
+): void {
+	ctx.ui.notify(
+		interruption === "midOutputFallback"
+			? `${describeInterruption(interruption, refusedModelName)} Interactive refusal handling requires an interactive UI.`
+			: `${refusedModelName} returned an Anthropic classifier refusal. Interactive refusal handling requires an interactive UI.`,
+		"error",
+	);
+}
+
+/** The event that triggered the refusal: the refusal entry's parent. */
+function refusalTriggerId(
+	sessionManager: ExtensionContext["sessionManager"],
+	message: AssistantMessage,
+): string | null {
+	const refusalId = findEntryIdByMessage(sessionManager, message);
+	return refusalId
+		? (messageEntry(sessionManager, refusalId)?.parentId ?? null)
+		: null;
+}
+
+/** The leaf moves of a writable SessionManager. */
+type LeafControl = Pick<SessionManager, "branch" | "resetLeaf">;
+
+/**
+ * Pi types `ctx.sessionManager` read-only but passes its SessionManager, which
+ * can move the leaf. Check for the two methods the rewind calls.
+ */
+function canMoveLeaf(
+	sessionManager: ExtensionContext["sessionManager"],
+): sessionManager is ExtensionContext["sessionManager"] & LeafControl {
+	return (
+		"branch" in sessionManager &&
+		typeof sessionManager.branch === "function" &&
+		"resetLeaf" in sessionManager &&
+		typeof sessionManager.resetLeaf === "function"
+	);
+}
+
+/** Move the session leaf to `targetId` (null: before the root). */
+function moveLeaf(
+	sessionManager: ExtensionContext["sessionManager"],
+	targetId: string | null,
+): boolean {
+	if (!canMoveLeaf(sessionManager)) {
+		return false;
+	}
+	try {
+		if (targetId === null) {
+			sessionManager.resetLeaf();
+		} else {
+			sessionManager.branch(targetId);
+		}
+	} catch {
+		return false;
+	}
+	return true;
 }
 
 export function registerRetryAfterRefusal(
@@ -312,14 +392,7 @@ export function registerRetryAfterRefusal(
 		triggerId: string,
 		targetId: string | null,
 	): boolean {
-		const sm = ctx.sessionManager as unknown as SessionManager;
-		try {
-			if (targetId === null) {
-				sm.resetLeaf();
-			} else {
-				sm.branch(targetId);
-			}
-		} catch {
+		if (!moveLeaf(ctx.sessionManager, targetId)) {
 			ctx.ui.notify(
 				"Could not branch to the point before the refusal.",
 				"error",
@@ -388,65 +461,17 @@ export function registerRetryAfterRefusal(
 		dispatchSupported &&
 		pi.getCommands().some((command) => command.name === REWIND_COMMAND);
 
-	// A classifier refusal ends the run, so `agent_end` always follows it, fires
-	// once, and — unlike `message_end` — runs after Pi has persisted the refusal.
-	// That persistence is what gives Edit a session entry to rewind from.
-	pi.on("agent_end", async (event, ctx) => {
-		const message = lastAssistantMessage(event.messages);
-		const interruption = message ? classifyInterruption(message) : undefined;
-		if (!message || !interruption) {
-			return;
-		}
-
-		const refusedModelName = displayModelName(ctx, "anthropic", message.model);
-		if (getRefusalMode() === "auto") {
-			await continueWithFallback(ctx, refusedModelName);
-			return;
-		}
-
-		if (!ctx.hasUI) {
-			ctx.ui.notify(
-				interruption === "midOutputFallback"
-					? `${describeInterruption(interruption, refusedModelName)} Interactive refusal handling requires an interactive UI.`
-					: `${refusedModelName} returned an Anthropic classifier refusal. Interactive refusal handling requires an interactive UI.`,
-				"error",
-			);
-			return;
-		}
-
-		// The event that triggered the refusal is the refusal entry's parent.
-		const refusalId = findEntryIdByMessage(ctx.sessionManager, message);
-		const triggerId = refusalId
-			? (messageEntry(ctx.sessionManager, refusalId)?.parentId ?? null)
-			: null;
-
-		const action = await chooseRefusalAction(
-			ctx,
-			describeInterruption(interruption, refusedModelName),
-			refusedModelName,
-			displayModelName(ctx, "anthropic", OPUS_FALLBACK_MODEL_ID),
-			triggerId !== null,
-		);
-
-		if (action === "continue") {
-			await continueWithFallback(ctx, refusedModelName);
-			return;
-		}
-		if (action !== "edit" || !triggerId) {
-			return;
-		}
-
+	// Edit: rewind synchronously — the same direct leaf move the extension has
+	// always done — then hand the prompt box back. The synchronous move is what
+	// keeps input queued while the refusal was settling safe: pi drains its
+	// queue only after the agent_end handler returns, so the queued prompt lands
+	// on the repaired branch. Afterwards the rewind marker is the session leaf;
+	// on pi >= 0.84.2 a dispatched internal command waits for idle, confirms the
+	// leaf is still that marker, and no-op-navigates to it so the TUI
+	// re-renders the repaired transcript.
+	function editAndRetry(ctx: ExtensionContext, triggerId: string): void {
 		const targetId = computeBranchTarget(ctx.sessionManager, triggerId);
 		const draft = ctx.ui.getEditorText();
-
-		// Edit: rewind synchronously — the same direct leaf move the extension
-		// has always done — then hand the prompt box back. The synchronous move
-		// is what keeps input queued while the refusal was settling safe: pi
-		// drains its queue only after this handler returns, so the queued prompt
-		// lands on the repaired branch. Afterwards the rewind marker is the
-		// session leaf; on pi >= 0.84.2 a dispatched internal command waits for
-		// idle, confirms the leaf is still that marker, and no-op-navigates to
-		// it so the TUI re-renders the repaired transcript.
 		if (!rewindDirectly(ctx, triggerId, targetId)) {
 			return;
 		}
@@ -462,5 +487,51 @@ export function registerRetryAfterRefusal(
 			}
 		}
 		ctx.ui.setEditorText(draft);
+	}
+
+	async function handleInteractively(
+		ctx: ExtensionContext,
+		refusal: DetectedRefusal,
+		refusedModelName: string,
+	): Promise<void> {
+		const triggerId = refusalTriggerId(ctx.sessionManager, refusal.message);
+		const action = await chooseRefusalAction(
+			ctx,
+			describeInterruption(refusal.interruption, refusedModelName),
+			refusedModelName,
+			displayModelName(ctx, "anthropic", OPUS_FALLBACK_MODEL_ID),
+			triggerId !== null,
+		);
+
+		if (action === "continue") {
+			await continueWithFallback(ctx, refusedModelName);
+			return;
+		}
+		if (action === "edit" && triggerId) {
+			editAndRetry(ctx, triggerId);
+		}
+	}
+
+	// A classifier refusal ends the run, so `agent_end` always follows it, fires
+	// once, and — unlike `message_end` — runs after Pi has persisted the refusal.
+	// That persistence is what gives Edit a session entry to rewind from.
+	pi.on("agent_end", async (event, ctx) => {
+		const refusal = detectRefusal(event.messages);
+		if (!refusal) {
+			return;
+		}
+
+		const refusedModelName = displayModelName(
+			ctx,
+			"anthropic",
+			refusal.message.model,
+		);
+		if (getRefusalMode() === "auto") {
+			await continueWithFallback(ctx, refusedModelName);
+		} else if (ctx.hasUI) {
+			await handleInteractively(ctx, refusal, refusedModelName);
+		} else {
+			notifyWithoutUI(ctx, refusal.interruption, refusedModelName);
+		}
 	});
 }
