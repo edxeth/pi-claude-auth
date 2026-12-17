@@ -297,42 +297,46 @@ function refusalTriggerId(
 		: null;
 }
 
-/** The leaf moves of a writable SessionManager. */
-type LeafControl = Pick<SessionManager, "branch" | "resetLeaf">;
+type ReadonlySessionManager = ExtensionContext["sessionManager"];
 
-/**
- * Pi types `ctx.sessionManager` read-only but passes its SessionManager, which
- * can move the leaf. Check for the two methods the rewind calls.
- */
-function canMoveLeaf(
-	sessionManager: ExtensionContext["sessionManager"],
-): sessionManager is ExtensionContext["sessionManager"] & LeafControl {
+// Pi types `ctx.sessionManager` read-only but passes its SessionManager, which
+// can move the leaf. Each rewind probes and calls only the method it needs;
+// a missing method throws like the plain method call it replaces.
+
+function hasResetLeaf(
+	sessionManager: ReadonlySessionManager,
+): sessionManager is ReadonlySessionManager &
+	Pick<SessionManager, "resetLeaf"> {
 	return (
-		"branch" in sessionManager &&
-		typeof sessionManager.branch === "function" &&
 		"resetLeaf" in sessionManager &&
 		typeof sessionManager.resetLeaf === "function"
 	);
 }
 
-/** Move the session leaf to `targetId` (null: before the root). */
+function hasBranch(
+	sessionManager: ReadonlySessionManager,
+): sessionManager is ReadonlySessionManager & Pick<SessionManager, "branch"> {
+	return (
+		"branch" in sessionManager && typeof sessionManager.branch === "function"
+	);
+}
+
+/** Move the session leaf to `targetId` (null: before the root). Throws on failure. */
 function moveLeaf(
-	sessionManager: ExtensionContext["sessionManager"],
+	sessionManager: ReadonlySessionManager,
 	targetId: string | null,
-): boolean {
-	if (!canMoveLeaf(sessionManager)) {
-		return false;
-	}
-	try {
-		if (targetId === null) {
-			sessionManager.resetLeaf();
-		} else {
-			sessionManager.branch(targetId);
+): void {
+	if (targetId === null) {
+		if (!hasResetLeaf(sessionManager)) {
+			throw new TypeError("sessionManager.resetLeaf is not a function");
 		}
-	} catch {
-		return false;
+		sessionManager.resetLeaf();
+		return;
 	}
-	return true;
+	if (!hasBranch(sessionManager)) {
+		throw new TypeError("sessionManager.branch is not a function");
+	}
+	sessionManager.branch(targetId);
 }
 
 export function registerRetryAfterRefusal(
@@ -392,7 +396,9 @@ export function registerRetryAfterRefusal(
 		triggerId: string,
 		targetId: string | null,
 	): boolean {
-		if (!moveLeaf(ctx.sessionManager, targetId)) {
+		try {
+			moveLeaf(ctx.sessionManager, targetId);
+		} catch {
 			ctx.ui.notify(
 				"Could not branch to the point before the refusal.",
 				"error",
