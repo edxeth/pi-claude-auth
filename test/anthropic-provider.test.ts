@@ -13,9 +13,11 @@ import type {
 } from "@earendil-works/pi-ai";
 import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
 import { Type } from "typebox";
+import { Writable } from "node:stream";
 import { createAnthropicStreamOverlay } from "../src/anthropic-provider.ts";
 import type { AnthropicStreamOverlay } from "../src/anthropic-provider.ts";
-import { parseShape } from "./helpers/shape.ts";
+import { initLogger } from "../src/logger.ts";
+import { parseJson, parseShape } from "./helpers/shape.ts";
 
 type RecordedCall =
 	| { method: "stream"; options: StreamOptions | undefined }
@@ -243,6 +245,61 @@ describe("createAnthropicStreamOverlay", () => {
 		expect(seen).toHaveLength(1); // the prior transform ran on the original payload
 		expect(result.priorRan).toBe(true); // its output was preserved
 		expect(result.system[0].text).toContain("x-anthropic-billing-header"); // billing injected after
+	});
+
+	it("leaves a payload with a null message as is and logs the runtime's own error", async () => {
+		// Regression: a null message threw a hand-made TypeError text instead of
+		// the native error of the plain `m.role` read the transform performs.
+		const lines: Array<string> = [];
+		initLogger({
+			stream: new Writable({
+				write(chunk, _encoding, done) {
+					lines.push(String(chunk));
+					done();
+				},
+			}),
+		});
+		const fake = recordingProvider();
+		overlayOver(fake).streamSimple(MODEL, EMPTY_CONTEXT, {
+			apiKey: "sk-ant-oat-xyz",
+		});
+		const onPayload = fake.calls[0].options?.onPayload;
+		if (!onPayload) {
+			throw new Error("the merged options carry no onPayload");
+		}
+		const system = [
+			{
+				type: "text",
+				text: "You are Claude Code, Anthropic's official CLI for Claude.",
+			},
+			{ type: "text", text: "Pi prompt." },
+		];
+		const base = { model: "claude-haiku-4-5", system, messages: [null] };
+
+		try {
+			expect(await onPayload(base, MODEL)).toBeUndefined();
+		} finally {
+			initLogger();
+		}
+
+		expect(base.system).toBe(system);
+		expect(system).toHaveLength(2);
+		// The runtime's text for the same read (bun names the expression).
+		const m: { role?: unknown } = JSON.parse("null");
+		const expected = (() => {
+			try {
+				return String(m.role);
+			} catch (error) {
+				return error instanceof Error ? error.message : String(error);
+			}
+		})();
+		const LogLine = Type.Object({ event: Type.String(), error: Type.String() });
+		expect(lines.map((line) => parseJson(LogLine, line))).toEqual([
+			expect.objectContaining({
+				event: "billing_header_error",
+				error: expected,
+			}),
+		]);
 	});
 
 	it("maps Claude Code's one-hour cache env var to Pi's long retention", () => {

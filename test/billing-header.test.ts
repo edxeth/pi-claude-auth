@@ -317,6 +317,30 @@ describe("injectBillingHeader", () => {
 			expect(out.system[1].text).toBe(AGENT_SDK_IDENTITY);
 		});
 
+		it("reads message roles with a plain member read, not an 'in' probe", () => {
+			// Regression: roles were probed with the `has` trap first, so a message
+			// whose `has` denies the role lost the relocated system text.
+			const message: { role: string; content: unknown } = {
+				role: "user",
+				content: "hello",
+			};
+			const user = new Proxy(message, {
+				has: (target, key) => key !== "role" && Reflect.has(target, key),
+			});
+			injectBillingHeader({
+				model: "claude-sonnet-4-5",
+				system: [
+					{ type: "text", text: LEGACY_IDENTITY },
+					{ type: "text", text: "Pi prompt." },
+				],
+				messages: [user],
+			});
+			expect(user.content).toEqual([
+				{ type: "text", text: "Pi prompt." },
+				{ type: "text", text: "hello" },
+			]);
+		});
+
 		it("passes a primitive cache_control value through unchanged", () => {
 			// Regression: cache_control values that were not objects were dropped
 			// from the identity and from the relocated system text.

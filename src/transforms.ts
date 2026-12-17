@@ -5,7 +5,8 @@ import {
 } from "./signing.ts";
 import type { DeviceIdentity } from "./device-id.ts";
 import { nextTurn } from "./turn.ts";
-import { hasProperties, roleIs } from "./wire-message.ts";
+import { isMessageList } from "./wire-message.ts";
+import type { WireMessage } from "./wire-message.ts";
 
 const BILLING_PREFIX = "x-anthropic-billing-header";
 // Identity line pi's built-in provider emits for OAuth tokens (our trigger).
@@ -23,9 +24,17 @@ const AGENT_SDK_IDENTITY =
  * rewrites. `payload` is the request object itself, mutated in place.
  */
 interface ClaudeRequest {
-	readonly payload: { system: unknown };
+	readonly payload: { system?: unknown };
 	readonly system: ReadonlyArray<unknown>;
-	readonly messages: ReadonlyArray<unknown>;
+	readonly messages: ReadonlyArray<WireMessage>;
+}
+
+/** The request fields the transform reads, each with one plain member read. */
+interface PayloadFields {
+	system?: unknown;
+	readonly model?: unknown;
+	readonly messages?: unknown;
+	readonly metadata?: unknown;
 }
 
 /** A system block that moves into the first user message. */
@@ -57,42 +66,45 @@ function entryText(entry: unknown): string {
 	if (typeof entry === "string") {
 		return entry;
 	}
-	if (isObject(entry) && "text" in entry && typeof entry.text === "string") {
-		return entry.text;
+	if (isObject(entry)) {
+		const block: { readonly text?: unknown } = entry;
+		const text = block.text;
+		if (typeof text === "string") {
+			return text;
+		}
 	}
 	return "";
 }
 
 /** Text with its block's `cache_control` as sent (any value; undefined when absent). */
 function withCacheControl(entry: unknown, text: string): RelocatedText {
-	return {
-		text,
-		cacheControl:
-			hasProperties(entry) && "cache_control" in entry
-				? entry.cache_control
-				: undefined,
-	};
+	if (!isObject(entry)) {
+		return { text, cacheControl: undefined };
+	}
+	const block: { readonly cache_control?: unknown } = entry;
+	return { text, cacheControl: block.cache_control };
 }
 
 /** Narrow a payload to a Claude model request with a system array. */
 function parseClaudeRequest(payload: unknown): ClaudeRequest | undefined {
-	if (!isObject(payload) || !("model" in payload)) {
+	if (!isObject(payload)) {
 		return undefined;
 	}
-	if (!isClaudeModel(payload.model) || !("messages" in payload)) {
+	const fields: PayloadFields = payload;
+	if (!isClaudeModel(fields.model)) {
 		return undefined;
 	}
-	const messages = payload.messages;
-	if (!Array.isArray(messages)) {
+	const messages = fields.messages;
+	if (!isMessageList(messages)) {
 		return undefined;
 	}
 	// A missing or non-array system has no legacy identity: not OAuth.
-	if (!("system" in payload) || !Array.isArray(payload.system)) {
+	const system: unknown = fields.system;
+	if (!Array.isArray(system)) {
 		return undefined;
 	}
-	const system: ReadonlyArray<unknown> = payload.system;
-	const wireMessages: ReadonlyArray<unknown> = messages;
-	return { payload, system, messages: wireMessages };
+	const systemEntries: ReadonlyArray<unknown> = system;
+	return { payload: fields, system: systemEntries, messages };
 }
 
 /**
@@ -145,14 +157,14 @@ function signedSystem(billingHeader: string, legacyIdentity: unknown) {
  * that carries the last relocated cache breakpoint.
  */
 function prependToFirstUserMessage(
-	messages: ReadonlyArray<unknown>,
+	messages: ReadonlyArray<WireMessage>,
 	moved: ReadonlyArray<RelocatedText>,
 ): void {
 	if (moved.length === 0) {
 		return;
 	}
-	const firstUser = messages.find((m) => roleIs(m, "user"));
-	if (!hasProperties(firstUser)) {
+	const firstUser = messages.find((m) => m.role === "user");
+	if (firstUser === undefined) {
 		return;
 	}
 	const prefixCacheControl = moved.findLast(
@@ -163,11 +175,9 @@ function prependToFirstUserMessage(
 		text: moved.map((entry) => entry.text).join("\n\n"),
 		...(prefixCacheControl ? { cache_control: prefixCacheControl } : null),
 	};
-	const content = "content" in firstUser ? firstUser.content : undefined;
+	const content = firstUser.content;
 	if (typeof content === "string") {
-		Object.assign(firstUser, {
-			content: [prefixBlock, { type: "text", text: content }],
-		});
+		firstUser.content = [prefixBlock, { type: "text", text: content }];
 	} else if (Array.isArray(content)) {
 		content.unshift(prefixBlock);
 	}
@@ -178,7 +188,7 @@ function prependToFirstUserMessage(
  * checksum is resolved after serialization over this exact body.
  */
 function addDeviceMetadata(
-	payload: object,
+	payload: PayloadFields,
 	device: DeviceIdentity,
 	sessionId: string | undefined,
 ): void {
@@ -187,7 +197,7 @@ function addDeviceMetadata(
 		account_uuid: device.accountUuid,
 		session_id: sessionId ?? "",
 	});
-	const metadata = "metadata" in payload ? payload.metadata : undefined;
+	const metadata = payload.metadata;
 	Object.assign(payload, {
 		metadata: isObject(metadata)
 			? { ...metadata, user_id: userId }

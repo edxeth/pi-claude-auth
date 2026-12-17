@@ -1,35 +1,37 @@
 /**
- * Property reads on untyped Anthropic wire messages and content blocks.
+ * Untyped Anthropic wire messages and content blocks.
  *
  * The payload transform runs on whatever pi (and earlier `onPayload` hooks)
- * built, so messages and blocks stay `unknown` and are read the way a plain
- * `value.key` access would: absent keys and primitives read as not matching,
- * and null or undefined throws a TypeError, as the member access did.
+ * built. It reads messages and blocks with plain member reads (`m.role`), so
+ * a key reads through the object's own `get` (Proxy traps included), a
+ * primitive reads as undefined, and a null or undefined element throws the
+ * runtime's own TypeError from that read.
  */
 
-/** Whether `value` can carry its own properties (an object or a function). */
-export function hasProperties(value: unknown): value is object {
-	return (
-		(typeof value === "object" && value !== null) || typeof value === "function"
-	);
+/** A wire message as the transform reads it: every field unchecked. */
+export interface WireMessage {
+	readonly role?: unknown;
+	content?: unknown;
 }
 
-function requireValue(value: unknown, key: string): void {
-	if (value === null || value === undefined) {
-		throw new TypeError(
-			`Cannot read properties of ${String(value)} (reading '${key}')`,
-		);
-	}
+/** A content block as the transform reads it: every field unchecked. */
+interface WireBlock {
+	readonly type?: unknown;
+	readonly text?: unknown;
 }
 
-/** `value.role === role`; throws on null or undefined. */
-export function roleIs(value: unknown, role: string): boolean {
-	requireValue(value, "role");
-	return hasProperties(value) && "role" in value && value.role === role;
+/**
+ * Whether `value` is an array of wire messages to read. Only the array is
+ * checked: the element type names the plain member reads made on each
+ * element, which throw natively on a null or undefined element.
+ */
+export function isMessageList(
+	value: unknown,
+): value is ReadonlyArray<WireMessage> {
+	return Array.isArray(value);
 }
 
-/** `value.type === type`; throws on null or undefined. */
-export function typeIs(value: unknown, type: string): boolean {
-	requireValue(value, "type");
-	return hasProperties(value) && "type" in value && value.type === type;
+/** Whether `value` is an array of content blocks to read; see {@link isMessageList}. */
+export function isBlockList(value: unknown): value is ReadonlyArray<WireBlock> {
+	return Array.isArray(value);
 }
