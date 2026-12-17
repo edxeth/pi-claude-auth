@@ -1,25 +1,24 @@
-import type { Provider } from "@earendil-works/pi-ai";
-import { createEventBus } from "@earendil-works/pi-coding-agent";
-import type {
-	ModelRuntime,
-	ProviderConfig,
-	ExtensionAPI,
-	ExtensionCommandContext,
-	ExtensionContext,
-	ExtensionEvent,
-	ExtensionHandler,
-	ExtensionUIContext,
-	ProjectTrustHandler,
-	RegisteredCommand,
-	SlashCommandInfo,
-} from "@earendil-works/pi-coding-agent";
-
 /**
  * Typed fakes for pi's extension boundary. Every member of ExtensionAPI,
  * ExtensionContext and ExtensionUIContext exists; members a test does not
  * supply throw when used, so an unexpected call fails the test loudly instead
  * of being silently ignored.
  */
+import type { Provider } from "@earendil-works/pi-ai";
+import { createEventBus } from "@earendil-works/pi-coding-agent";
+import type {
+	ExtensionAPI,
+	ExtensionCommandContext,
+	ExtensionContext,
+	ExtensionEvent,
+	ExtensionHandler,
+	ExtensionUIContext,
+	ModelRuntime,
+	ProjectTrustHandler,
+	ProviderConfig,
+	RegisteredCommand,
+	SlashCommandInfo,
+} from "@earendil-works/pi-coding-agent";
 
 type EventType = ExtensionEvent["type"];
 type EventOf<K extends EventType> = Extract<ExtensionEvent, { type: K }>;
