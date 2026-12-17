@@ -1,7 +1,6 @@
 import type {
 	ExtensionAPI,
 	ExtensionContext,
-	ProviderConfig,
 } from "@earendil-works/pi-coding-agent";
 import {
 	initializeClaudeCodeVersion,
@@ -123,16 +122,9 @@ export function createClaudeAuthExtension(
 				"pi-claude-auth could not load pi's built-in Anthropic provider",
 			);
 		}
-		// The cast is a type-identity artifact, not a contract change: bun nests a
-		// second pi-ai copy under pi-agent-core, so the two AssistantMessageEventStream
-		// declarations never unify structurally. At runtime the overlay is plain data
-		// (api string + function) and satisfies ProviderConfig.
 		pi.registerProvider(
 			PROVIDER_ID,
-			createAnthropicStreamOverlay(
-				anthropic,
-				deviceIdentity,
-			) as unknown as ProviderConfig,
+			createAnthropicStreamOverlay(anthropic, deviceIdentity),
 		);
 
 		pi.on("message_end", normalizeTransportError);

@@ -1,12 +1,12 @@
 import type {
 	Api,
 	AssistantMessageEventStream,
-	Context,
 	Model,
 	Provider,
 	ProviderHeaders,
 	SimpleStreamOptions,
 	StreamOptions,
+	TranscriptContext,
 } from "@earendil-works/pi-ai";
 import { createClaudeCodeFetch, isAnthropicOAuthToken } from "./cch.ts";
 import type { DeviceIdentity } from "./device-id.ts";
@@ -28,7 +28,7 @@ function claudeCodeHeaders(sessionId: string | undefined): ProviderHeaders {
 		"user-agent": buildUserAgent(),
 		"x-app": "cli",
 		"x-claude-code-request-class": "main",
-		...(sessionId ? { "x-claude-code-session-id": sessionId } : {}),
+		...(sessionId ? { "x-claude-code-session-id": sessionId } : null),
 	};
 }
 
@@ -62,7 +62,7 @@ function mergeClaudeCodeOptions<T extends StreamOptions>(
 		...options,
 		// Claude Code uses ENABLE_PROMPT_CACHING_1H to force ttl="1h". Pi's
 		// Anthropic provider maps cacheRetention="long" to the same wire shape.
-		...(oneHourCacheEnabled() ? { cacheRetention: "long" } : {}),
+		...(oneHourCacheEnabled() ? { cacheRetention: "long" } : null),
 		headers: { ...options.headers, ...claudeCodeHeaders(options.sessionId) },
 		fetch: createClaudeCodeFetch(transport),
 		onPayload: async (payload, model) => {
@@ -100,26 +100,24 @@ function withoutMessageThreads(model: Model<Api>): Model<Api> {
 }
 
 /**
- * Options that only the api-shaped `Provider.stream` entry point carries.
- * `SimpleStreamOptions` requests derive thinking from provider-neutral fields
- * (`reasoning`, `thinkingBudgets`) instead, so their presence marks a request
- * that must keep flowing through `streamSimple`.
+ * Whether the options carry a field (`thinkingEnabled`, `effort`,
+ * `thinkingBudgetTokens`) that only the api-shaped `Provider.stream` entry
+ * point takes. `SimpleStreamOptions` requests derive thinking from
+ * provider-neutral fields (`reasoning`, `thinkingBudgets`) instead, so their
+ * presence marks a request that must keep flowing through `streamSimple`.
  */
-const STREAM_ONLY_OPTION_KEYS = [
-	"thinkingEnabled",
-	"effort",
-	"thinkingBudgetTokens",
-] as const;
-
 function isApiShapedOptions(options?: SimpleStreamOptions): boolean {
 	if (!options) {
 		return false;
 	}
-	// Probe opaquely: these keys exist on the api-shaped option types, and the
-	// options bag crosses the composer collapsed into one untyped-in-practice
-	// handler.
-	const bag = options as Record<string, unknown>;
-	return STREAM_ONLY_OPTION_KEYS.some((key) => bag[key] !== undefined);
+	// These keys exist on the api-shaped option types only, and the options bag
+	// crosses the composer collapsed into one handler, so probe at runtime.
+	return (
+		("thinkingEnabled" in options && options.thinkingEnabled !== undefined) ||
+		("effort" in options && options.effort !== undefined) ||
+		("thinkingBudgetTokens" in options &&
+			options.thinkingBudgetTokens !== undefined)
+	);
 }
 
 /**
@@ -150,7 +148,7 @@ export interface AnthropicStreamOverlay {
 	api: Api;
 	streamSimple(
 		model: Model<Api>,
-		context: Context,
+		context: TranscriptContext,
 		options?: SimpleStreamOptions,
 	): AssistantMessageEventStream;
 }
@@ -174,7 +172,7 @@ export function createAnthropicStreamOverlay(
 	// entry points into one handler, so neither pi-ai parameter type fits both.
 	type StreamDelegate = (
 		model: Model<Api>,
-		context: Context,
+		context: TranscriptContext,
 		options?: SimpleStreamOptions,
 	) => AssistantMessageEventStream;
 	return {
