@@ -5,6 +5,7 @@
 ### Changed
 
 - Subscription (OAuth) requests no longer use Pi's Anthropic message threads: they carry no `thread` field and no `message-threads-2026-08-12` beta, matching real Claude Code. Pi 1.5.1 and newer turned threads on for api.anthropic.com, but these requests never continued a thread, so nothing is lost. API-key requests keep Pi's default.
+- `package.json` now lists `@earendil-works/pi-ai` as a peer dependency (`>=1.1.0`), next to `@earendil-works/pi-coding-agent`. The extension imports it at runtime and Pi's extension loader supplies it, so installs are unchanged.
 - The cached Claude Code version moved from `claude-code-version.json` to `pi-claude-auth.json` in Pi's agent directory (`PI_CODING_AGENT_DIR`, default `~/.pi/agent`), stored as `{ "claudeCode": { "version", "source", "updatedAt" } }`. On the first start after updating, an existing `claude-code-version.json` is deleted. A valid version in it is copied into the new file first when that file does not exist yet, so that start can use it without waiting for npm. If the new file cannot be written, the old file stays and is still read.
 
 ## [1.4.0] - 2026-10-30
