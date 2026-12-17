@@ -199,6 +199,7 @@ type FetchInit = Parameters<FetchFunction>[1];
  * Request path; strings and URLs (whatever properties they carry) do not.
  */
 function isRequest(input: FetchInput): input is Request {
+	// oxlint-disable-next-line @nkzw/no-instanceof -- fetch input classification must match the runtime's own Request exactly; a structural check also matched URLs with a `headers` property.
 	return input instanceof Request;
 }
 
