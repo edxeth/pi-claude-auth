@@ -1,50 +1,97 @@
 import { afterEach, describe, expect, it } from "bun:test";
+import { createAssistantMessageEventStream } from "@earendil-works/pi-ai";
 import type {
+	AnthropicOptions,
 	Api,
+	Context,
 	Model,
 	Provider,
-	ProviderHeaders,
+	SimpleStreamOptions,
+	StreamOptions,
 } from "@earendil-works/pi-ai";
+import { builtinProviders } from "@earendil-works/pi-ai/providers/all";
+import { Type } from "typebox";
 import { createAnthropicStreamOverlay } from "../src/anthropic-provider.ts";
 import type { AnthropicStreamOverlay } from "../src/anthropic-provider.ts";
+import { parseShape } from "./helpers/shape.ts";
 
-interface RecordedCall {
-	method: "stream" | "streamSimple";
-	options: unknown;
-}
+type RecordedCall =
+	| { method: "stream"; options: StreamOptions | undefined }
+	| { method: "streamSimple"; options: SimpleStreamOptions | undefined };
 
-const MODEL = {
+type RecordingProvider = Provider & { calls: Array<RecordedCall> };
+
+const MODEL: Model<Api> = {
 	id: "claude-sonnet-4-5",
+	name: "Claude Sonnet 4.5",
 	api: "anthropic-messages",
-} as Model<Api>;
+	provider: "anthropic",
+	baseUrl: "https://api.anthropic.com",
+	reasoning: true,
+	input: ["text"],
+	cost: { input: 3, output: 15, cacheRead: 0.3, cacheWrite: 3.75 },
+	contextWindow: 200_000,
+	maxTokens: 64_000,
+};
+
+const EMPTY_CONTEXT: Context = { messages: [] };
+
+const BUILTIN_ANTHROPIC = (() => {
+	const provider = builtinProviders().find((entry) => entry.id === "anthropic");
+	if (!provider) {
+		throw new Error("pi-ai has no built-in anthropic provider");
+	}
+	return provider;
+})();
 
 /**
- * Minimal provider that records delegated calls. Only `id`/`stream`/`streamSimple`
- * matter for the overlay, so the rest of the Provider shape is stubbed out.
+ * A provider that records delegated calls and answers with an empty stream.
+ * Only `id`/`stream`/`streamSimple` matter for the overlay; auth comes from
+ * pi's built-in Anthropic provider.
  */
-function recordingAnthropicProvider(): Provider & {
-	calls: Array<RecordedCall>;
-} {
+function recordingProvider(id = "anthropic"): RecordingProvider {
 	const calls: Array<RecordedCall> = [];
 	return {
-		id: "anthropic",
-		name: "anthropic",
-		stream(_model: unknown, _context: unknown, options: unknown) {
+		id,
+		name: id,
+		auth: BUILTIN_ANTHROPIC.auth,
+		getModels: () => [],
+		stream(_model, _context, options) {
 			calls.push({ method: "stream", options });
-			return {} as never;
+			return createAssistantMessageEventStream();
 		},
-		streamSimple(_model: unknown, _context: unknown, options: unknown) {
+		streamSimple(_model, _context, options) {
 			calls.push({ method: "streamSimple", options });
-			return {} as never;
+			return createAssistantMessageEventStream();
 		},
 		calls,
-	} as unknown as Provider & { calls: Array<RecordedCall> };
+	};
 }
 
-function overlayOver(
-	fake: Provider & { calls: Array<RecordedCall> },
-): AnthropicStreamOverlay {
+function overlayOver(fake: RecordingProvider): AnthropicStreamOverlay {
 	return createAnthropicStreamOverlay(fake);
+}
+
+/** The options of the one delegated call, checked to have used `method`. */
+function onlyCallOptions(
+	fake: RecordingProvider,
+	method: RecordedCall["method"],
+): StreamOptions | undefined {
+	expect(fake.calls).toHaveLength(1);
+	const [call] = fake.calls;
+	expect(call.method).toBe(method);
+	return call.options;
+}
+
+/**
+ * Api-shaped options: Anthropic-specific fields on the simple entry point,
+ * which pi's composer routes to one handler. `toolChoice` differs between the
+ * two shapes and no test sets it.
+ */
+type ApiShapedOptions = Omit<AnthropicOptions, "toolChoice">;
+
+function apiShaped(options: ApiShapedOptions): ApiShapedOptions {
+	return options;
 }
 
 describe("createAnthropicStreamOverlay", () => {
@@ -54,12 +101,12 @@ describe("createAnthropicStreamOverlay", () => {
 
 	it("rejects a non-anthropic base provider", () => {
 		expect(() =>
-			createAnthropicStreamOverlay({ id: "openai" } as Provider),
+			createAnthropicStreamOverlay(recordingProvider("openai")),
 		).toThrow(/cannot overlay/);
 	});
 
 	it("declares the anthropic-messages api and only a streamSimple handler", () => {
-		const overlay = overlayOver(recordingAnthropicProvider());
+		const overlay = overlayOver(recordingProvider());
 		expect(overlay.api).toBe("anthropic-messages");
 		expect(typeof overlay.streamSimple).toBe("function");
 		// No models/baseUrl/oauth: the built-in provider must stay the base for
@@ -70,116 +117,106 @@ describe("createAnthropicStreamOverlay", () => {
 	});
 
 	it("passes API-key requests through to the built-in provider unchanged", () => {
-		const fake = recordingAnthropicProvider();
+		const fake = recordingProvider();
 		const overlay = overlayOver(fake);
 		const opts = { apiKey: "sk-ant-api03-realapikey" };
 
-		overlay.streamSimple(MODEL, {} as never, opts);
+		overlay.streamSimple(MODEL, EMPTY_CONTEXT, opts);
 
-		expect(fake.calls).toHaveLength(1);
-		expect(fake.calls[0].method).toBe("streamSimple");
 		// Same object reference: the overlay must not merge anything for API keys.
-		expect(fake.calls[0].options).toBe(opts);
+		expect(onlyCallOptions(fake, "streamSimple")).toBe(opts);
 	});
 
 	it("passes through when no options are given", () => {
-		const fake = recordingAnthropicProvider();
+		const fake = recordingProvider();
 		const overlay = overlayOver(fake);
 
-		overlay.streamSimple(MODEL, {} as never, undefined);
+		overlay.streamSimple(MODEL, EMPTY_CONTEXT, undefined);
 
-		expect(fake.calls).toHaveLength(1);
-		expect(fake.calls[0].method).toBe("streamSimple");
-		expect(fake.calls[0].options).toBeUndefined();
+		expect(onlyCallOptions(fake, "streamSimple")).toBeUndefined();
 	});
 
 	it("routes simple-shaped OAuth requests through streamSimple with Claude Code options merged", () => {
-		const fake = recordingAnthropicProvider();
+		const fake = recordingProvider();
 		const overlay = overlayOver(fake);
 
-		overlay.streamSimple(
-			MODEL,
-			{} as never,
-			{
-				apiKey: "sk-ant-oat-xyz",
-				reasoning: "high",
-			} as never,
-		);
+		overlay.streamSimple(MODEL, EMPTY_CONTEXT, {
+			apiKey: "sk-ant-oat-xyz",
+			reasoning: "high",
+		});
 
-		expect(fake.calls).toHaveLength(1);
-		expect(fake.calls[0].method).toBe("streamSimple");
-		const merged = fake.calls[0].options as Record<string, unknown>;
-		expect(merged.reasoning).toBe("high"); // simple fields survive the merge
-		const headers = merged.headers as ProviderHeaders;
-		expect(headers["user-agent"]).toMatch(/^claude-cli\/.*\(external, /);
-		expect(headers["x-app"]).toBe("cli");
-		expect(typeof merged.fetch).toBe("function");
-		expect(typeof merged.onPayload).toBe("function");
+		const merged = onlyCallOptions(fake, "streamSimple");
+		expect(merged).toMatchObject({ reasoning: "high" }); // simple fields survive the merge
+		expect(merged?.headers?.["user-agent"]).toMatch(
+			/^claude-cli\/.*\(external, /,
+		);
+		expect(merged?.headers?.["x-app"]).toBe("cli");
+		expect(typeof merged?.fetch).toBe("function");
+		expect(typeof merged?.onPayload).toBe("function");
 	});
 
 	it("routes api-shaped options through the api-shaped stream entry point", () => {
-		const fake = recordingAnthropicProvider();
+		const fake = recordingProvider();
 		const overlay = overlayOver(fake);
 
 		overlay.streamSimple(
 			MODEL,
-			{} as never,
-			{
+			EMPTY_CONTEXT,
+			apiShaped({
 				apiKey: "sk-ant-api03-realapikey",
 				thinkingEnabled: true,
 				thinkingBudgetTokens: 2048,
-			} as never,
+			}),
 		);
 
-		expect(fake.calls).toHaveLength(1);
 		// The api-shaped entry point keeps the caller's thinking options
 		// authoritative instead of re-deriving them from a reasoning level.
-		expect(fake.calls[0].method).toBe("stream");
-		const passed = fake.calls[0].options as Record<string, unknown>;
-		expect(passed.thinkingEnabled).toBe(true);
-		expect(passed.thinkingBudgetTokens).toBe(2048);
+		expect(onlyCallOptions(fake, "stream")).toMatchObject({
+			thinkingEnabled: true,
+			thinkingBudgetTokens: 2048,
+		});
 	});
 
 	it("merges Claude Code options for api-shaped OAuth requests too", () => {
-		const fake = recordingAnthropicProvider();
+		const fake = recordingProvider();
 		const overlay = overlayOver(fake);
 
 		overlay.streamSimple(
 			MODEL,
-			{} as never,
-			{
-				apiKey: "sk-ant-oat-xyz",
-				effort: "high",
-			} as never,
+			EMPTY_CONTEXT,
+			apiShaped({ apiKey: "sk-ant-oat-xyz", effort: "high" }),
 		);
 
-		expect(fake.calls).toHaveLength(1);
-		expect(fake.calls[0].method).toBe("stream");
-		const merged = fake.calls[0].options as Record<string, unknown>;
-		expect(merged.effort).toBe("high");
-		const headers = merged.headers as ProviderHeaders;
-		expect(headers["user-agent"]).toMatch(/^claude-cli\/.*\(external, /);
-		expect(typeof merged.fetch).toBe("function");
-		expect(typeof merged.onPayload).toBe("function");
+		const merged = onlyCallOptions(fake, "stream");
+		expect(merged).toMatchObject({ effort: "high" });
+		expect(merged?.headers?.["user-agent"]).toMatch(
+			/^claude-cli\/.*\(external, /,
+		);
+		expect(typeof merged?.fetch).toBe("function");
+		expect(typeof merged?.onPayload).toBe("function");
 	});
 
 	it("runs an existing onPayload before injecting the billing header", async () => {
-		const fake = recordingAnthropicProvider();
+		const fake = recordingProvider();
 		const overlay = overlayOver(fake);
 
 		const seen: Array<unknown> = [];
 		const priorTransform = (payload: unknown) => {
 			seen.push(payload);
-			return { ...(payload as object), priorRan: true };
+			if (typeof payload !== "object" || payload === null) {
+				throw new Error("onPayload received a non-object payload");
+			}
+			return { ...payload, priorRan: true };
 		};
 
-		overlay.streamSimple(MODEL, {} as never, {
+		overlay.streamSimple(MODEL, EMPTY_CONTEXT, {
 			apiKey: "sk-ant-oat-xyz",
 			onPayload: priorTransform,
 		});
-		const merged = fake.calls[0].options as {
-			onPayload: (p: unknown, m: unknown) => Promise<unknown>;
-		};
+		const onPayload = fake.calls[0].options?.onPayload;
+		if (!onPayload) {
+			throw new Error("the merged options carry no onPayload");
+		}
 
 		const base = {
 			model: "claude-haiku-4-5",
@@ -193,10 +230,13 @@ describe("createAnthropicStreamOverlay", () => {
 			],
 			messages: [{ role: "user", content: [{ type: "text", text: "hi" }] }],
 		};
-		const result = (await merged.onPayload(base, {})) as {
-			priorRan: boolean;
-			system: Array<{ text: string }>;
-		};
+		const result = parseShape(
+			Type.Object({
+				priorRan: Type.Boolean(),
+				system: Type.Array(Type.Object({ text: Type.String() })),
+			}),
+			await onPayload(base, MODEL),
+		);
 
 		expect(seen).toHaveLength(1); // the prior transform ran on the original payload
 		expect(result.priorRan).toBe(true); // its output was preserved
@@ -205,37 +245,27 @@ describe("createAnthropicStreamOverlay", () => {
 
 	it("maps Claude Code's one-hour cache env var to Pi's long retention", () => {
 		process.env.ENABLE_PROMPT_CACHING_1H = "1";
-		const fake = recordingAnthropicProvider();
+		const fake = recordingProvider();
 		const overlay = overlayOver(fake);
 
-		overlay.streamSimple(
-			MODEL,
-			{} as never,
-			{
-				apiKey: "sk-ant-oat-xyz",
-				cacheRetention: "short",
-			} as never,
-		);
+		overlay.streamSimple(MODEL, EMPTY_CONTEXT, {
+			apiKey: "sk-ant-oat-xyz",
+			cacheRetention: "short",
+		});
 
-		const merged = fake.calls[0].options as Record<string, unknown>;
-		expect(merged.cacheRetention).toBe("long");
+		expect(fake.calls[0].options?.cacheRetention).toBe("long");
 	});
 
 	it("does not change cache retention when the env var is disabled", () => {
 		process.env.ENABLE_PROMPT_CACHING_1H = "0";
-		const fake = recordingAnthropicProvider();
+		const fake = recordingProvider();
 		const overlay = overlayOver(fake);
 
-		overlay.streamSimple(
-			MODEL,
-			{} as never,
-			{
-				apiKey: "sk-ant-oat-xyz",
-				cacheRetention: "short",
-			} as never,
-		);
+		overlay.streamSimple(MODEL, EMPTY_CONTEXT, {
+			apiKey: "sk-ant-oat-xyz",
+			cacheRetention: "short",
+		});
 
-		const merged = fake.calls[0].options as Record<string, unknown>;
-		expect(merged.cacheRetention).toBe("short");
+		expect(fake.calls[0].options?.cacheRetention).toBe("short");
 	});
 });
