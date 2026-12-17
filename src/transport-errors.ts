@@ -7,11 +7,12 @@ import type {
 const TRANSIENT_TRANSPORT_FAILURE =
 	/^(?:unexpected EOF|(?:read )?ECONNRESET|(?:read tcp \S+: read: )?connection reset by peer)$/i;
 
-function transportMessage(errorMessage: string): string | undefined {
-	const text = errorMessage.trim();
-	if (!text.startsWith("{")) {
-		return text;
-	}
+function isObject(value: unknown): value is object {
+	return typeof value === "object" && value !== null;
+}
+
+/** The `error` object of an Anthropic `{"type":"error"}` envelope. */
+function envelopeError(text: string): object | undefined {
 	let envelope: unknown;
 	try {
 		envelope = JSON.parse(text);
@@ -21,27 +22,31 @@ function transportMessage(errorMessage: string): string | undefined {
 		}
 		throw error;
 	}
-	if (
-		typeof envelope !== "object" ||
-		envelope === null ||
-		!("type" in envelope) ||
-		envelope.type !== "error" ||
-		!("error" in envelope) ||
-		typeof envelope.error !== "object" ||
-		envelope.error === null
-	) {
+	if (!isObject(envelope) || !("type" in envelope) || !("error" in envelope)) {
 		return undefined;
 	}
-	const error = envelope.error;
-	if (
-		!("type" in error) ||
-		error.type !== "api_error" ||
-		!("message" in error) ||
-		typeof error.message !== "string"
-	) {
+	return envelope.type === "error" && isObject(envelope.error)
+		? envelope.error
+		: undefined;
+}
+
+/** The message of an `api_error`; undefined for any other error type. */
+function apiErrorMessage(error: object): string | undefined {
+	if (!("type" in error) || error.type !== "api_error") {
 		return undefined;
 	}
-	return error.message.trim();
+	return "message" in error && typeof error.message === "string"
+		? error.message.trim()
+		: undefined;
+}
+
+function transportMessage(errorMessage: string): string | undefined {
+	const text = errorMessage.trim();
+	if (!text.startsWith("{")) {
+		return text;
+	}
+	const error = envelopeError(text);
+	return error ? apiErrorMessage(error) : undefined;
 }
 
 /**
