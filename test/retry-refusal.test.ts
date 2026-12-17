@@ -531,6 +531,13 @@ function createHarness(options: HarnessOptions = {}): RefusalHarness {
 	return new RefusalHarness(options);
 }
 
+/** A real SessionManager that lacks one leaf-moving method. */
+function sessionWithout(method: "branch" | "resetLeaf"): SessionManager {
+	const session = SessionManager.inMemory();
+	Object.defineProperty(session, method, { value: undefined });
+	return session;
+}
+
 describe("refusal detection", () => {
 	it("handles Anthropic Fable 5-family and Opus 5-family classifier refusals", () => {
 		expect(shouldHandleRefusal(fableRefusal)).toBe(true);
@@ -905,6 +912,46 @@ describe("interactive refusal handling", () => {
 		} finally {
 			rmSync(sessionDir, { recursive: true, force: true });
 		}
+	});
+
+	it("rewinds to a non-root target with branch alone (no resetLeaf)", async () => {
+		// Regression: the rewind required both leaf methods although a
+		// non-root target needs only branch.
+		const harness = createHarness({
+			action: "edit",
+			mode: "rpc",
+			session: sessionWithout("resetLeaf"),
+		});
+
+		await harness.refuse();
+
+		expect(
+			harness.session
+				.buildSessionContext()
+				.messages.map((message) => message.role),
+		).toEqual(["user"]);
+		expect(harness.session.getLeafEntry()).toMatchObject({
+			type: "custom",
+			customType: "claude-refusal-branch",
+		});
+	});
+
+	it("rewinds to before the root with resetLeaf alone (no branch)", async () => {
+		const harness = createHarness({
+			action: "edit",
+			mode: "rpc",
+			trigger: "user",
+			session: sessionWithout("branch"),
+		});
+
+		await harness.refuse();
+
+		expect(harness.session.buildSessionContext().messages).toEqual([]);
+		expect(harness.session.getLeafEntry()).toMatchObject({
+			type: "custom",
+			parentId: null,
+			customType: "claude-refusal-branch",
+		});
 	});
 
 	it("leaves the refused branch unchanged when the menu is cancelled", async () => {

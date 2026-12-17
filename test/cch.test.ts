@@ -1,7 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import { Type } from "typebox";
-import { patchClaudeCodeCch, xxHash64 } from "../src/cch.ts";
+import {
+	createClaudeCodeFetch,
+	patchClaudeCodeCch,
+	xxHash64,
+} from "../src/cch.ts";
 import { injectBillingHeader } from "../src/transforms.ts";
+import { fakeFetch } from "./helpers/fake-fetch.ts";
 import { parseJson, parseShape } from "./helpers/shape.ts";
 
 const SystemTexts = Type.Object({
@@ -94,6 +99,15 @@ describe("patchClaudeCodeCch", () => {
 		expect(patchClaudeCodeCch(body)).toBe(body);
 	});
 
+	it("passes a deeply nested already-signed body through byte-for-byte", () => {
+		// Regression: a recursive walk of the parsed body overflowed the stack
+		// before the already-resolved fast path, although JSON.parse accepted it.
+		// Bun overflowed such a walk near 30 000 levels; 100 000 leaves margin.
+		const depth = 100_000;
+		const body = `{"model":"claude-haiku-4-5","max_tokens":1,"system":[{"type":"text","text":"x-anthropic-billing-header: cc_version=2.1.224.f97; cc_entrypoint=cli; cch=7ba34;"}],"messages":[{"role":"user","content":[{"type":"tool_result","tool_use_id":"t","content":${"[".repeat(depth)}0${"]".repeat(depth)}}]}]}`;
+		expect(patchClaudeCodeCch(body)).toBe(body);
+	});
+
 	it("throws when the billing system block is missing", () => {
 		expect(() =>
 			patchClaudeCodeCch(
@@ -104,6 +118,69 @@ describe("patchClaudeCodeCch", () => {
 				}),
 			),
 		).toThrow();
+	});
+});
+
+/** Call the wrapped fetch once and return the headers it sent on. */
+async function sentHeaders(
+	input: string | URL | Request,
+	init: RequestInit,
+): Promise<Headers> {
+	const sent: Array<Headers> = [];
+	const wrapped = createClaudeCodeFetch(
+		fakeFetch(async (_input, sentInit) => {
+			sent.push(new Headers(sentInit?.headers));
+			return new Response("ok");
+		}),
+	);
+	await wrapped(input, init);
+	const [headers] = sent;
+	if (!headers) {
+		throw new Error("the wrapped fetch sent no request");
+	}
+	return headers;
+}
+
+describe("createClaudeCodeFetch input classification", () => {
+	const unsignedBody = JSON.stringify({
+		model: "claude-haiku-4-5",
+		max_tokens: 5,
+		system: [
+			{
+				type: "text",
+				text: "x-anthropic-billing-header: cc_version=1.2.3.abc; cc_entrypoint=sdk-cli; cch=00000;",
+			},
+		],
+		messages: [{ role: "user", content: "hi" }],
+	});
+
+	it("treats a URL with an own headers property as a URL, not a Request", async () => {
+		// Regression: a structural "headers in input" check copied the URL's
+		// unrelated property into the outgoing headers.
+		const url = Object.assign(new URL("https://example.invalid/v1/messages"), {
+			headers: { "x-extra": "from-url-property" },
+		});
+		const headers = await sentHeaders(url, {
+			method: "POST",
+			headers: { "x-client-request-id": "fixed" },
+			body: unsignedBody,
+		});
+		expect(headers.get("x-extra")).toBeNull();
+		expect(headers.get("x-client-request-id")).toBe("fixed");
+	});
+
+	it("keeps a real Request's own headers alongside the init headers", async () => {
+		const request = new Request("https://example.invalid/v1/messages", {
+			method: "POST",
+			headers: { "x-from-request": "kept" },
+		});
+		const headers = await sentHeaders(request, {
+			method: "POST",
+			headers: { "x-client-request-id": "fixed" },
+			body: unsignedBody,
+		});
+		expect(headers.get("x-from-request")).toBe("kept");
+		expect(headers.get("x-client-request-id")).toBe("fixed");
 	});
 });
 

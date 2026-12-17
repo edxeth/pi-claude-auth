@@ -298,6 +298,55 @@ describe("injectBillingHeader", () => {
 		});
 	});
 
+	describe("payload boundary (behavior kept from before the typed refactor)", () => {
+		it("still signs a payload with a message whose role is not a string", () => {
+			// Regression: whole-message type guards declined to sign payloads the
+			// transform had always signed.
+			const out = parseShape(
+				SystemOnly,
+				injectBillingHeader({
+					model: "claude-sonnet-4-5",
+					system: [{ type: "text", text: LEGACY_IDENTITY }],
+					messages: [
+						{ role: 17, content: "ignored" },
+						{ role: "user", content: "hi" },
+					],
+				}),
+			);
+			expect(out.system[0].text.startsWith(BILLING_PREFIX)).toBe(true);
+			expect(out.system[1].text).toBe(AGENT_SDK_IDENTITY);
+		});
+
+		it("passes a primitive cache_control value through unchanged", () => {
+			// Regression: cache_control values that were not objects were dropped
+			// from the identity and from the relocated system text.
+			const out = parseShape(
+				Type.Object({
+					system: Type.Array(
+						Type.Object({ cache_control: Type.Optional(Type.Unknown()) }),
+					),
+					messages: Type.Array(
+						Type.Object({
+							content: Type.Array(
+								Type.Object({ cache_control: Type.Optional(Type.Unknown()) }),
+							),
+						}),
+					),
+				}),
+				injectBillingHeader({
+					model: "claude-sonnet-4-5",
+					system: [
+						{ type: "text", text: LEGACY_IDENTITY, cache_control: "opaque" },
+						{ type: "text", text: "Pi prompt.", cache_control: "relocated" },
+					],
+					messages: [{ role: "user", content: "hi" }],
+				}),
+			);
+			expect(out.system[1].cache_control).toBe("opaque");
+			expect(out.messages[0].content[0].cache_control).toBe("relocated");
+		});
+	});
+
 	describe("metadata.user_id device fingerprint", () => {
 		it("adds the device identity with the session id, real-CC key order", () => {
 			const out = parseShape(
