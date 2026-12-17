@@ -89,7 +89,7 @@ export interface FakePi {
 }
 
 /** A function that fails the test when called. */
-export function unexpected(member: string): () => never {
+function unexpected(member: string): () => never {
 	return () => {
 		throw new Error(`fake pi: unexpected use of ${member}`);
 	};
@@ -193,106 +193,105 @@ export function createRuntimePi(runtime: ModelRuntime): FakePi {
 	});
 }
 
-/** An ExtensionUIContext built from the members a test supplies. */
-export function fakeUI(parts: Partial<ExtensionUIContext>): ExtensionUIContext {
+function throwingUI(): ExtensionUIContext {
 	const ui: ExtensionUIContext = {
-		select: parts.select ?? unexpected("ui.select"),
-		confirm: parts.confirm ?? unexpected("ui.confirm"),
-		input: parts.input ?? unexpected("ui.input"),
-		notify: parts.notify ?? unexpected("ui.notify"),
-		onTerminalInput: parts.onTerminalInput ?? unexpected("ui.onTerminalInput"),
-		setStatus: parts.setStatus ?? unexpected("ui.setStatus"),
-		setWorkingMessage:
-			parts.setWorkingMessage ?? unexpected("ui.setWorkingMessage"),
-		setWorkingVisible:
-			parts.setWorkingVisible ?? unexpected("ui.setWorkingVisible"),
-		setWorkingIndicator:
-			parts.setWorkingIndicator ?? unexpected("ui.setWorkingIndicator"),
-		setHiddenThinkingLabel:
-			parts.setHiddenThinkingLabel ?? unexpected("ui.setHiddenThinkingLabel"),
-		setWidget: parts.setWidget ?? unexpected("ui.setWidget"),
-		setFooter: parts.setFooter ?? unexpected("ui.setFooter"),
-		setHeader: parts.setHeader ?? unexpected("ui.setHeader"),
-		setTitle: parts.setTitle ?? unexpected("ui.setTitle"),
-		custom: parts.custom ?? unexpected("ui.custom"),
-		pasteToEditor: parts.pasteToEditor ?? unexpected("ui.pasteToEditor"),
-		setEditorText: parts.setEditorText ?? unexpected("ui.setEditorText"),
-		getEditorText: parts.getEditorText ?? unexpected("ui.getEditorText"),
-		editor: parts.editor ?? unexpected("ui.editor"),
-		addAutocompleteProvider:
-			parts.addAutocompleteProvider ?? unexpected("ui.addAutocompleteProvider"),
-		setEditorComponent:
-			parts.setEditorComponent ?? unexpected("ui.setEditorComponent"),
-		getEditorComponent:
-			parts.getEditorComponent ?? unexpected("ui.getEditorComponent"),
+		select: unexpected("ui.select"),
+		confirm: unexpected("ui.confirm"),
+		input: unexpected("ui.input"),
+		notify: unexpected("ui.notify"),
+		onTerminalInput: unexpected("ui.onTerminalInput"),
+		setStatus: unexpected("ui.setStatus"),
+		setWorkingMessage: unexpected("ui.setWorkingMessage"),
+		setWorkingVisible: unexpected("ui.setWorkingVisible"),
+		setWorkingIndicator: unexpected("ui.setWorkingIndicator"),
+		setHiddenThinkingLabel: unexpected("ui.setHiddenThinkingLabel"),
+		setWidget: unexpected("ui.setWidget"),
+		setFooter: unexpected("ui.setFooter"),
+		setHeader: unexpected("ui.setHeader"),
+		setTitle: unexpected("ui.setTitle"),
+		custom: unexpected("ui.custom"),
+		pasteToEditor: unexpected("ui.pasteToEditor"),
+		setEditorText: unexpected("ui.setEditorText"),
+		getEditorText: unexpected("ui.getEditorText"),
+		editor: unexpected("ui.editor"),
+		addAutocompleteProvider: unexpected("ui.addAutocompleteProvider"),
+		setEditorComponent: unexpected("ui.setEditorComponent"),
+		getEditorComponent: unexpected("ui.getEditorComponent"),
 		get theme() {
-			return parts.theme ?? unexpected("ui.theme")();
+			return unexpected("ui.theme")();
 		},
-		getAllThemes: parts.getAllThemes ?? unexpected("ui.getAllThemes"),
-		getTheme: parts.getTheme ?? unexpected("ui.getTheme"),
-		setTheme: parts.setTheme ?? unexpected("ui.setTheme"),
-		getToolsExpanded:
-			parts.getToolsExpanded ?? unexpected("ui.getToolsExpanded"),
-		setToolsExpanded:
-			parts.setToolsExpanded ?? unexpected("ui.setToolsExpanded"),
+		getAllThemes: unexpected("ui.getAllThemes"),
+		getTheme: unexpected("ui.getTheme"),
+		setTheme: unexpected("ui.setTheme"),
+		getToolsExpanded: unexpected("ui.getToolsExpanded"),
+		setToolsExpanded: unexpected("ui.setToolsExpanded"),
 	};
-	if (parts.theme === undefined) {
-		// pi copies a bound UI context with object spread, which reads every
-		// enumerable property; hide the throwing getter from the copy so only a
-		// real use of the theme fails.
-		Object.defineProperty(ui, "theme", { enumerable: false });
-	}
-	return ui;
+	// pi copies a bound UI context with object spread, which reads every
+	// enumerable property; hide the throwing getter from the copy so only a
+	// real use of the theme fails.
+	return Object.defineProperty(ui, "theme", { enumerable: false });
 }
 
-/** An ExtensionContext built from the members a test supplies. */
+/** An ExtensionUIContext with the members a test supplies. */
+export function fakeUI(parts: Partial<ExtensionUIContext>): ExtensionUIContext {
+	return Object.defineProperties(
+		throwingUI(),
+		Object.getOwnPropertyDescriptors(parts),
+	);
+}
+
+function throwingContext(): ExtensionContext {
+	return {
+		get ui() {
+			return unexpected("ctx.ui")();
+		},
+		mode: "tui",
+		hasUI: true,
+		get cwd() {
+			return unexpected("ctx.cwd")();
+		},
+		get sessionManager() {
+			return unexpected("ctx.sessionManager")();
+		},
+		get modelRegistry() {
+			return unexpected("ctx.modelRegistry")();
+		},
+		model: undefined,
+		scopedModels: [],
+		isIdle: unexpected("ctx.isIdle"),
+		isProjectTrusted: unexpected("ctx.isProjectTrusted"),
+		signal: undefined,
+		abort: unexpected("ctx.abort"),
+		hasPendingMessages: unexpected("ctx.hasPendingMessages"),
+		shutdown: unexpected("ctx.shutdown"),
+		getContextUsage: unexpected("ctx.getContextUsage"),
+		compact: unexpected("ctx.compact"),
+		getSystemPrompt: unexpected("ctx.getSystemPrompt"),
+	};
+}
+
+/** An ExtensionContext (mode "tui" with a UI by default) with the members a test supplies. */
 export function fakeContext(
 	parts: Partial<ExtensionContext>,
 ): ExtensionContext {
-	return {
-		get ui() {
-			return parts.ui ?? unexpected("ctx.ui")();
-		},
-		mode: parts.mode ?? "tui",
-		hasUI: parts.hasUI ?? true,
-		get cwd() {
-			return parts.cwd ?? unexpected("ctx.cwd")();
-		},
-		get sessionManager() {
-			return parts.sessionManager ?? unexpected("ctx.sessionManager")();
-		},
-		get modelRegistry() {
-			return parts.modelRegistry ?? unexpected("ctx.modelRegistry")();
-		},
-		model: parts.model,
-		scopedModels: parts.scopedModels ?? [],
-		thinkingLevel: parts.thinkingLevel,
-		isIdle: parts.isIdle ?? unexpected("ctx.isIdle"),
-		isProjectTrusted:
-			parts.isProjectTrusted ?? unexpected("ctx.isProjectTrusted"),
-		signal: parts.signal,
-		abort: parts.abort ?? unexpected("ctx.abort"),
-		hasPendingMessages:
-			parts.hasPendingMessages ?? unexpected("ctx.hasPendingMessages"),
-		shutdown: parts.shutdown ?? unexpected("ctx.shutdown"),
-		getContextUsage: parts.getContextUsage ?? unexpected("ctx.getContextUsage"),
-		compact: parts.compact ?? unexpected("ctx.compact"),
-		getSystemPrompt: parts.getSystemPrompt ?? unexpected("ctx.getSystemPrompt"),
-	};
+	return Object.defineProperties(
+		throwingContext(),
+		Object.getOwnPropertyDescriptors(parts),
+	);
 }
 
-/** An ExtensionCommandContext built from the members a test supplies. */
+/** An ExtensionCommandContext with the members a test supplies. */
 export function fakeCommandContext(
 	parts: Partial<ExtensionCommandContext>,
 ): ExtensionCommandContext {
-	return Object.assign(fakeContext(parts), {
-		getSystemPromptOptions:
-			parts.getSystemPromptOptions ?? unexpected("ctx.getSystemPromptOptions"),
-		waitForIdle: parts.waitForIdle ?? unexpected("ctx.waitForIdle"),
-		newSession: parts.newSession ?? unexpected("ctx.newSession"),
-		fork: parts.fork ?? unexpected("ctx.fork"),
-		navigateTree: parts.navigateTree ?? unexpected("ctx.navigateTree"),
-		switchSession: parts.switchSession ?? unexpected("ctx.switchSession"),
-		reload: parts.reload ?? unexpected("ctx.reload"),
+	const ctx = Object.assign(throwingContext(), {
+		getSystemPromptOptions: unexpected("ctx.getSystemPromptOptions"),
+		waitForIdle: unexpected("ctx.waitForIdle"),
+		newSession: unexpected("ctx.newSession"),
+		fork: unexpected("ctx.fork"),
+		navigateTree: unexpected("ctx.navigateTree"),
+		switchSession: unexpected("ctx.switchSession"),
+		reload: unexpected("ctx.reload"),
 	});
+	return Object.defineProperties(ctx, Object.getOwnPropertyDescriptors(parts));
 }
